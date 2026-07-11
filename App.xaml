@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Application
+    x:Class="YandexBooksDesktop.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:YandexBooksDesktop"
+    xmlns:conv="using:YandexBooksDesktop.Infrastructure">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="AppBackgroundBrush" Color="#F4F0E8" />
+                    <SolidColorBrush x:Key="YandexYellowBrush" Color="#FFD633" />
+                    <SolidColorBrush x:Key="YandexRedBrush" Color="#E53935" />
+                    <SolidColorBrush x:Key="InkBrush" Color="#201C18" />
+                    <SolidColorBrush x:Key="MutedBrush" Color="#766E66" />
+                    <SolidColorBrush x:Key="PanelBrush" Color="#F9F6EF" />
+                    <SolidColorBrush x:Key="PanelStrokeBrush" Color="#E2D8C8" />
+                    <SolidColorBrush x:Key="CoverPlaceholderBrush" Color="#E9E0D2" />
+                    <SolidColorBrush x:Key="BadgeBrush" Color="#FFF0BB" />
+                    <SolidColorBrush x:Key="DividerBrush" Color="#D6CFC4" />
+                    <SolidColorBrush x:Key="SuccessBrush" Color="#287D55" />
+                    <SolidColorBrush x:Key="AccentBrush" Color="#FF6B57" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="AppBackgroundBrush" Color="#191816" />
+                    <SolidColorBrush x:Key="YandexYellowBrush" Color="#FFD84D" />
+                    <SolidColorBrush x:Key="YandexRedBrush" Color="#FF6B57" />
+                    <SolidColorBrush x:Key="InkBrush" Color="#F4EFE7" />
+                    <SolidColorBrush x:Key="MutedBrush" Color="#BDB4AA" />
+                    <SolidColorBrush x:Key="PanelBrush" Color="#26231F" />
+                    <SolidColorBrush x:Key="PanelStrokeBrush" Color="#4A433A" />
+                    <SolidColorBrush x:Key="CoverPlaceholderBrush" Color="#3A352E" />
+                    <SolidColorBrush x:Key="BadgeBrush" Color="#4A3D18" />
+                    <SolidColorBrush x:Key="DividerBrush" Color="#4A433A" />
+                    <SolidColorBrush x:Key="SuccessBrush" Color="#73D7A3" />
+                    <SolidColorBrush x:Key="AccentBrush" Color="#FF806D" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <conv:PercentToStarConverter x:Key="PercentToStar" />
+            <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+
+            <Style x:Key="SectionTitleStyle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="24" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Foreground" Value="{ThemeResource InkBrush}" />
+            </Style>
+
+            <Style x:Key="SectionSubtitleStyle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="Foreground" Value="{ThemeResource MutedBrush}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+
+            <Style x:Key="CardBorderStyle" TargetType="Border">
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="Padding" Value="14" />
+                <Setter Property="Background" Value="{ThemeResource PanelBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource PanelStrokeBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+            </Style>
+
+            <Style x:Key="IconButtonStyle" TargetType="Button">
+                <Setter Property="MinWidth" Value="36" />
+                <Setter Property="Width" Value="36" />
+                <Setter Property="Height" Value="36" />
+                <Setter Property="Padding" Value="0" />
+            </Style>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

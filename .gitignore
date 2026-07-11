@@ -1,0 +1,68 @@
+# ---------------------------------------------
+# Build output
+# ---------------------------------------------
+[Bb]in/
+[Oo]bj/
+[Oo]ut/
+[Pp]ublish/
+[Dd]ebug/
+[Rr]elease/
+[Ll]og/
+[Ll]ogs/
+x64/
+x86/
+ARM/
+ARM64/
+build/
+bld/
+msbuild.log
+msbuild.err
+msbuild.wrn
+
+# ---------------------------------------------
+# Visual Studio / Rider / VS Code
+# ---------------------------------------------
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.userprefs
+*.rsuser
+*.DotSettings.user
+
+# ---------------------------------------------
+# .NET
+# ---------------------------------------------
+project.lock.json
+project.fragment.lock.json
+artifacts/
+*.nupkg
+*.snupkg
+.packages/
+*.binlog
+
+# ---------------------------------------------
+# ReadyToRun / AOT / publish artifacts
+# ---------------------------------------------
+*.pdb
+*.dll.config
+generatedProgram/
+
+# ---------------------------------------------
+# OS noise
+# ---------------------------------------------
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+
+# ---------------------------------------------
+# App-generated data (local library cache lives in %LocalAppData%,
+# but ignore any stray local dumps in the repo)
+# ---------------------------------------------
+*.local.json
+secrets.json

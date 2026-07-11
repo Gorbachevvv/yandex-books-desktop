@@ -1,0 +1,24 @@
+# Normalize line endings: auto-detect text, keep LF in the repo.
+* text=auto eol=lf
+
+# Windows-specific scripts stay CRLF.
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+*.ps1  text eol=crlf
+
+# C#/XAML/project files are text.
+*.cs        text
+*.xaml      text
+*.csproj    text
+*.slnx      text
+*.manifest  text
+*.json      text
+*.md        text
+
+# Binary assets — never touch.
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.ico    binary
+*.epub   binary
+*.pri    binary

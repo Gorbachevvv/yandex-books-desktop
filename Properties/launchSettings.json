@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "YandexBooksDesktop (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "YandexBooksDesktop (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}
