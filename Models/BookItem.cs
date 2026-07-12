@@ -259,7 +259,9 @@ public sealed class BookItem : ObservableObject
     public string DownloadGlyph => HasTextPackage ? "\uE73E" : "\uE896";
 
     [JsonIgnore]
-    public bool CanReadOffline => HasTextPackage && !string.IsNullOrWhiteSpace(LocalTextPath);
+    public bool CanReadOffline => HasTextPackage
+        && !string.IsNullOrWhiteSpace(LocalTextPath)
+        && File.Exists(LocalTextPath);
 
     [JsonIgnore]
     public string CoverImageUri

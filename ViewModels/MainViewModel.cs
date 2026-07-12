@@ -18,7 +18,9 @@ public sealed class MainViewModel : ObservableObject
     private string _statusText = "Готово";
     private string _syncStatus = "Синхронизация ещё не запускалась";
     private string _profileName = "Гость";
+    private string _librarySearchQuery = string.Empty;
     private string _searchQuery = string.Empty;
+    private string _appTheme = "System";
     private string _readerText = string.Empty;
     private string _readerTitle = "Выберите книгу";
     private string _readerSubtitle = "Оффлайн-читалка готова";
@@ -75,10 +77,36 @@ public sealed class MainViewModel : ObservableObject
         private set => SetProperty(ref _profileName, value);
     }
 
+    public string LibrarySearchQuery
+    {
+        get => _librarySearchQuery;
+        set
+        {
+            if (SetProperty(ref _librarySearchQuery, value))
+            {
+                RefreshLibraryCollection();
+            }
+        }
+    }
+
     public string SearchQuery
     {
         get => _searchQuery;
         set => SetProperty(ref _searchQuery, value);
+    }
+
+    public string AppTheme
+    {
+        get => _appTheme;
+        set
+        {
+            var normalized = NormalizeAppTheme(value);
+            if (SetProperty(ref _appTheme, normalized))
+            {
+                _snapshot.Settings.AppTheme = normalized;
+                _ = SaveSnapshotAsync();
+            }
+        }
     }
 
     public string ReaderText
@@ -157,8 +185,16 @@ public sealed class MainViewModel : ObservableObject
     public BookItem? SelectedBook
     {
         get => _selectedBook;
-        private set => SetProperty(ref _selectedBook, value);
+        private set
+        {
+            if (SetProperty(ref _selectedBook, value))
+            {
+                OnPropertyChanged(nameof(HasSelectedBook));
+            }
+        }
     }
+
+    public bool HasSelectedBook => SelectedBook is not null;
 
     public double ReaderFontSize
     {
@@ -229,7 +265,9 @@ public sealed class MainViewModel : ObservableObject
     }
 
     public string TokenStateLabel => HasToken ? "OAuth-токен сохранён в Windows Credential Locker" : "Токен не добавлен";
-    public string BookCountLabel => $"{LibraryBooks.Count} книг";
+    public string BookCountLabel => string.IsNullOrWhiteSpace(LibrarySearchQuery)
+        ? $"{_snapshot.Books.Count} книг"
+        : $"{LibraryBooks.Count} из {_snapshot.Books.Count} книг";
     public string OfflineCountLabel => $"{OfflineBooks.Count} оффлайн";
     public string QueueCountLabel => $"{PendingOperations.Count} в очереди";
     public string LastSyncLabel => _snapshot.Settings.LastSyncAt is null
@@ -241,6 +279,7 @@ public sealed class MainViewModel : ObservableObject
         await RunBusyAsync(async () =>
         {
             _snapshot = await _store.LoadAsync(cancellationToken);
+            AppTheme = _snapshot.Settings.AppTheme;
             ReaderFontSize = _snapshot.Settings.ReaderFontSize;
             ReaderTheme = _snapshot.Settings.ReaderTheme;
 
@@ -266,15 +305,16 @@ public sealed class MainViewModel : ObservableObject
     {
         await RunBusyAsync(async () =>
         {
-            if (string.IsNullOrWhiteSpace(token))
+            var normalizedToken = ExtractOAuthToken(token);
+            if (string.IsNullOrWhiteSpace(normalizedToken))
             {
                 ClearToken();
                 return;
             }
 
-            _api.SetToken(token);
+            _api.SetToken(normalizedToken);
             var profile = await _api.GetProfileAsync(cancellationToken);
-            _tokenStore.SaveToken(token.Trim());
+            _tokenStore.SaveToken(normalizedToken);
             HasToken = true;
             ProfileName = profile?.DisplayName ?? "Профиль";
             StatusText = "Токен проверен и сохранён.";
@@ -741,7 +781,7 @@ public sealed class MainViewModel : ObservableObject
         return Math.Clamp(charsPerLine * linesPerPage, 900, 9000);
     }
 
-    private static List<ReaderPageContent> PaginateDocument(ReaderDocument document, int pageBudget)
+    private List<ReaderPageContent> PaginateDocument(ReaderDocument document, int pageBudget)
     {
         var pages = new List<ReaderPageContent>();
         for (var chapterIndex = 0; chapterIndex < document.Chapters.Count; chapterIndex++)
@@ -751,21 +791,37 @@ public sealed class MainViewModel : ObservableObject
             var currentBlocks = new List<ReaderBlock>();
             var currentWeight = 0;
 
-            foreach (var sourceBlock in chapter.Blocks.Where(block => !string.IsNullOrWhiteSpace(block.Text)))
-            {
-                foreach (var block in SplitBlockForPagination(sourceBlock, pageBudget))
-                {
-                    var blockWeight = EstimateBlockWeight(block);
-                    if (currentBlocks.Count > 0 && currentWeight + blockWeight > pageBudget)
-                    {
-                        pages.Add(new ReaderPageContent(chapterIndex, chapterTitle, currentBlocks));
-                        currentBlocks = [];
-                        currentWeight = 0;
-                    }
+            var paginationBlocks = chapter.Blocks
+                .Where(IsRenderableReaderBlock)
+                .SelectMany(block => SplitBlockForPagination(block, pageBudget))
+                .ToList();
 
-                    currentBlocks.Add(block);
-                    currentWeight += Math.Min(blockWeight, pageBudget);
+            for (var blockIndex = 0; blockIndex < paginationBlocks.Count; blockIndex++)
+            {
+                var block = paginationBlocks[blockIndex];
+                var blockWeight = EstimateBlockWeight(block, pageBudget);
+                var hasAttachedCaption = block.Kind == ReaderBlockKind.Image
+                    && blockIndex + 1 < paginationBlocks.Count
+                    && paginationBlocks[blockIndex + 1].Kind == ReaderBlockKind.ImageCaption;
+                if (hasAttachedCaption)
+                {
+                    blockWeight += EstimateBlockWeight(paginationBlocks[blockIndex + 1], pageBudget);
                 }
+
+                if (currentBlocks.Count > 0 && currentWeight + blockWeight > pageBudget)
+                {
+                    pages.Add(new ReaderPageContent(chapterIndex, chapterTitle, currentBlocks));
+                    currentBlocks = [];
+                    currentWeight = 0;
+                }
+
+                currentBlocks.Add(block);
+                if (hasAttachedCaption)
+                {
+                    currentBlocks.Add(paginationBlocks[++blockIndex]);
+                }
+
+                currentWeight += Math.Min(blockWeight, pageBudget);
             }
 
             if (currentBlocks.Count > 0)
@@ -779,6 +835,12 @@ public sealed class MainViewModel : ObservableObject
 
     private static IEnumerable<ReaderBlock> SplitBlockForPagination(ReaderBlock block, int pageBudget)
     {
+        if (block.Kind == ReaderBlockKind.Image)
+        {
+            yield return CloneBlock(block, string.Empty);
+            yield break;
+        }
+
         var text = Regex.Replace(block.Text.Trim(), @"\s+", " ");
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -811,12 +873,28 @@ public sealed class MainViewModel : ObservableObject
         {
             Kind = source.Kind,
             Text = text,
-            Centered = source.Centered
+            Centered = source.Centered,
+            ImagePath = source.ImagePath,
+            ImageWidth = source.ImageWidth,
+            ImageHeight = source.ImageHeight,
+            ImageAltText = source.ImageAltText
         };
     }
 
-    private static int EstimateBlockWeight(ReaderBlock block)
+    private int EstimateBlockWeight(ReaderBlock block, int pageBudget)
     {
+        if (block.Kind == ReaderBlockKind.Image)
+        {
+            var viewportWidth = Math.Max(360, _readerViewportWidth);
+            var viewportHeight = Math.Max(320, _readerViewportHeight);
+            var aspectRatio = block.ImageWidth > 0 && block.ImageHeight > 0
+                ? block.ImageWidth / block.ImageHeight
+                : 1.35;
+            var renderedHeight = Math.Min(viewportWidth / Math.Max(0.1, aspectRatio), viewportHeight * 0.72);
+            var pageFraction = Math.Clamp((renderedHeight / viewportHeight) + 0.08, 0.28, 0.8);
+            return (int)Math.Round(pageBudget * pageFraction);
+        }
+
         var textWeight = Math.Max(20, block.Text.Length);
         return block.Kind switch
         {
@@ -825,8 +903,16 @@ public sealed class MainViewModel : ObservableObject
             ReaderBlockKind.Quote => textWeight + 90,
             ReaderBlockKind.ListItem => textWeight + 58,
             ReaderBlockKind.Separator => 260,
+            ReaderBlockKind.ImageCaption => textWeight + 68,
             _ => textWeight + 42
         };
+    }
+
+    private static bool IsRenderableReaderBlock(ReaderBlock block)
+    {
+        return block.Kind == ReaderBlockKind.Image
+            ? !string.IsNullOrWhiteSpace(block.ImagePath) && File.Exists(block.ImagePath)
+            : !string.IsNullOrWhiteSpace(block.Text);
     }
 
     private static int FindPageBreak(string text, int limit)
@@ -973,11 +1059,7 @@ public sealed class MainViewModel : ObservableObject
 
     private void RefreshCollections()
     {
-        LibraryBooks.Clear();
-        foreach (var book in _snapshot.Books.OrderByDescending(book => book.LocalUpdatedAt))
-        {
-            LibraryBooks.Add(book);
-        }
+        RefreshLibraryCollection();
 
         OfflineBooks.Clear();
         foreach (var book in _snapshot.Books.Where(book => book.IsDownloaded || book.HasTextPackage).OrderBy(book => book.Title))
@@ -986,10 +1068,69 @@ public sealed class MainViewModel : ObservableObject
         }
 
         RefreshQueueCollection();
-        OnPropertyChanged(nameof(BookCountLabel));
         OnPropertyChanged(nameof(OfflineCountLabel));
         OnPropertyChanged(nameof(LastSyncLabel));
     }
+
+    private void RefreshLibraryCollection()
+    {
+        var query = LibrarySearchQuery.Trim();
+        var books = _snapshot.Books
+            .OrderByDescending(book => book.LocalUpdatedAt)
+            .AsEnumerable();
+
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            books = books.Where(book => MatchesLibrarySearch(book, query));
+        }
+
+        LibraryBooks.Clear();
+        foreach (var book in books)
+        {
+            LibraryBooks.Add(book);
+        }
+
+        OnPropertyChanged(nameof(BookCountLabel));
+    }
+
+    private static bool MatchesLibrarySearch(BookItem book, string query)
+    {
+        var tokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (tokens.Length == 0)
+        {
+            return true;
+        }
+
+        return tokens.All(token =>
+            ContainsSearchToken(book.Title, token)
+            || ContainsSearchToken(book.AuthorLine, token)
+            || ContainsSearchToken(book.Annotation, token)
+            || ContainsSearchToken(book.StateLabel, token)
+            || ContainsSearchToken(book.OfflineLabel, token));
+    }
+
+    private static bool ContainsSearchToken(string? value, string token)
+        => !string.IsNullOrWhiteSpace(value)
+            && value.Contains(token, StringComparison.CurrentCultureIgnoreCase);
+
+    private static string ExtractOAuthToken(string value)
+    {
+        var trimmed = value.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return string.Empty;
+        }
+
+        var match = Regex.Match(trimmed, @"(?:^|[#?&])access_token=([^&\s]+)");
+        return match.Success ? Uri.UnescapeDataString(match.Groups[1].Value) : trimmed;
+    }
+
+    private static string NormalizeAppTheme(string? value)
+        => value switch
+        {
+            "Light" or "Dark" or "System" => value,
+            _ => "System"
+        };
 
     private void RefreshQueueCollection()
     {

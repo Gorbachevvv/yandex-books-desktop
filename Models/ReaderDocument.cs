@@ -2,6 +2,7 @@ namespace YandexBooksDesktop.Models;
 
 public sealed class ReaderDocument
 {
+    public int FormatVersion { get; set; }
     public string BookId { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
     public List<ReaderChapter> Chapters { get; set; } = [];
@@ -32,6 +33,10 @@ public sealed class ReaderBlock
     public ReaderBlockKind Kind { get; set; } = ReaderBlockKind.Paragraph;
     public string Text { get; set; } = string.Empty;
     public bool Centered { get; set; }
+    public string ImagePath { get; set; } = string.Empty;
+    public double ImageWidth { get; set; }
+    public double ImageHeight { get; set; }
+    public string ImageAltText { get; set; } = string.Empty;
 }
 
 public enum ReaderBlockKind
@@ -41,7 +46,9 @@ public enum ReaderBlockKind
     Paragraph,
     Quote,
     ListItem,
-    Separator
+    Separator,
+    Image,
+    ImageCaption
 }
 
 public sealed class ReaderTocItem

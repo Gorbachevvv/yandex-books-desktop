@@ -9,6 +9,7 @@ public sealed class LibrarySnapshot
 
 public sealed class AppSettings
 {
+    public string AppTheme { get; set; } = "System";
     public double ReaderFontSize { get; set; } = 21;
     public string ReaderTheme { get; set; } = "Warm";
     public DateTimeOffset? LastSyncAt { get; set; }

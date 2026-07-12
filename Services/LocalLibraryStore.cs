@@ -5,12 +5,15 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using System.IO.Compression;
 using System.Net;
+using System.Security.Cryptography;
 using YandexBooksDesktop.Models;
 
 namespace YandexBooksDesktop.Services;
 
 public sealed class LocalLibraryStore
 {
+    private const int ReaderDocumentFormatVersion = 2;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -122,7 +125,13 @@ public sealed class LocalLibraryStore
         if (!string.IsNullOrWhiteSpace(book.LocalReaderDocumentPath) && File.Exists(book.LocalReaderDocumentPath))
         {
             await using var stream = File.OpenRead(book.LocalReaderDocumentPath);
-            return await JsonSerializer.DeserializeAsync<ReaderDocument>(stream, JsonOptions, cancellationToken);
+            var document = await JsonSerializer.DeserializeAsync<ReaderDocument>(stream, JsonOptions, cancellationToken);
+            if (document?.FormatVersion >= ReaderDocumentFormatVersion
+                || string.IsNullOrWhiteSpace(book.LocalEpubPath)
+                || !File.Exists(book.LocalEpubPath))
+            {
+                return document;
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(book.LocalEpubPath) && File.Exists(book.LocalEpubPath))
@@ -185,7 +194,7 @@ public sealed class LocalLibraryStore
         return path;
     }
 
-    private static ReaderDocument ExtractReaderDocumentFromEpub(byte[] epubBytes, BookItem book)
+    private ReaderDocument ExtractReaderDocumentFromEpub(byte[] epubBytes, BookItem book)
     {
         using var stream = new MemoryStream(epubBytes);
         using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
@@ -202,9 +211,12 @@ public sealed class LocalLibraryStore
 
         var document = new ReaderDocument
         {
+            FormatVersion = ReaderDocumentFormatVersion,
             BookId = book.Id,
             Title = book.Title
         };
+
+        var imagesFolder = Path.Combine(GetBookFolder(book.Id), "images");
 
         for (var index = 0; index < spineItems.Count; index++)
         {
@@ -213,7 +225,7 @@ public sealed class LocalLibraryStore
             using var entryStream = entry.Open();
             using var reader = new StreamReader(entryStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             var html = reader.ReadToEnd();
-            var blocks = HtmlToReaderBlocks(html).ToList();
+            var blocks = HtmlToReaderBlocks(html, entry.FullName, archive, imagesFolder).ToList();
             if (blocks.Count == 0)
             {
                 continue;
@@ -442,7 +454,11 @@ public sealed class LocalLibraryStore
         return index >= 0 ? path[..index] : path;
     }
 
-    private static IEnumerable<ReaderBlock> HtmlToReaderBlocks(string html)
+    private static IEnumerable<ReaderBlock> HtmlToReaderBlocks(
+        string html,
+        string chapterPath,
+        ZipArchive archive,
+        string imagesFolder)
     {
         if (string.IsNullOrWhiteSpace(html))
         {
@@ -450,7 +466,9 @@ public sealed class LocalLibraryStore
         }
 
         var cleaned = Regex.Replace(html, @"<\s*(script|style)[^>]*>.*?<\s*/\s*\1\s*>", string.Empty, RegexOptions.IgnoreCase | RegexOptions.Singleline);
-        var blockRegex = new Regex(@"<(?<tag>h[1-6]|p|blockquote|li)[^>]*>(?<html>.*?)</\k<tag>>", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        var blockRegex = new Regex(
+            @"<(?<tag>h[1-6]|p|blockquote|li|figcaption)\b(?<attrs>[^>]*)>(?<html>.*?)</\k<tag>>|<(?<imageTag>img|image)\b(?<imageAttrs>[^>]*)/?>",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline);
         var matches = blockRegex.Matches(cleaned);
 
         if (matches.Count == 0)
@@ -466,18 +484,71 @@ public sealed class LocalLibraryStore
 
         foreach (Match match in matches)
         {
-            var tag = match.Groups["tag"].Value.ToLowerInvariant();
-            var rawHtml = match.Groups["html"].Value;
-            var text = HtmlToPlainText(rawHtml);
-            if (string.IsNullOrWhiteSpace(text))
+            if (match.Groups["imageTag"].Success)
             {
+                var imageBlock = CreateImageBlock(
+                    match.Groups["imageAttrs"].Value,
+                    chapterPath,
+                    archive,
+                    imagesFolder);
+                if (imageBlock is not null)
+                {
+                    yield return imageBlock;
+                }
+
                 continue;
             }
 
-            yield return new ReaderBlock
+            var tag = match.Groups["tag"].Value.ToLowerInvariant();
+            var attributes = match.Groups["attrs"].Value;
+            var rawHtml = match.Groups["html"].Value;
+            var contentMatches = Regex.Matches(
+                rawHtml,
+                @"<(?<imageTag>img|image)\b(?<imageAttrs>[^>]*)/?>",
+                RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            var cursor = 0;
+
+            foreach (Match imageMatch in contentMatches)
             {
-                Text = text,
-                Kind = tag switch
+                var textBeforeImage = HtmlToPlainText(rawHtml[cursor..imageMatch.Index]);
+                if (!string.IsNullOrWhiteSpace(textBeforeImage))
+                {
+                    yield return CreateTextBlock(tag, attributes, textBeforeImage);
+                }
+
+                var imageBlock = CreateImageBlock(
+                    imageMatch.Groups["imageAttrs"].Value,
+                    chapterPath,
+                    archive,
+                    imagesFolder);
+                if (imageBlock is not null)
+                {
+                    yield return imageBlock;
+                }
+
+                cursor = imageMatch.Index + imageMatch.Length;
+            }
+
+            var remainingText = HtmlToPlainText(rawHtml[cursor..]);
+            if (!string.IsNullOrWhiteSpace(remainingText))
+            {
+                yield return CreateTextBlock(tag, attributes, remainingText);
+            }
+        }
+    }
+
+    private static ReaderBlock CreateTextBlock(string tag, string attributes, string text)
+    {
+        var isCaption = tag == "figcaption"
+            || attributes.Contains("pic-nazv", StringComparison.OrdinalIgnoreCase)
+            || attributes.Contains("caption", StringComparison.OrdinalIgnoreCase);
+
+        return new ReaderBlock
+        {
+            Text = text,
+            Kind = isCaption
+                ? ReaderBlockKind.ImageCaption
+                : tag switch
                 {
                     "h1" => ReaderBlockKind.Title,
                     "h2" or "h3" => ReaderBlockKind.Subtitle,
@@ -485,11 +556,92 @@ public sealed class LocalLibraryStore
                     "li" => ReaderBlockKind.ListItem,
                     _ => ReaderBlockKind.Paragraph
                 },
-                Centered = tag.StartsWith('h')
-                    || match.Value.Contains("text-align:center", StringComparison.OrdinalIgnoreCase)
-                    || match.Value.Contains("text-align: center", StringComparison.OrdinalIgnoreCase)
-            };
+            Centered = isCaption
+                || tag.StartsWith('h')
+                || attributes.Contains("text-align:center", StringComparison.OrdinalIgnoreCase)
+                || attributes.Contains("text-align: center", StringComparison.OrdinalIgnoreCase)
+        };
+    }
+
+    private static ReaderBlock? CreateImageBlock(
+        string attributes,
+        string chapterPath,
+        ZipArchive archive,
+        string imagesFolder)
+    {
+        var source = ReadHtmlAttribute(attributes, "src")
+            ?? ReadHtmlAttribute(attributes, "href")
+            ?? ReadHtmlAttribute(attributes, "xlink:href");
+        if (string.IsNullOrWhiteSpace(source)
+            || source.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+            || Uri.TryCreate(source, UriKind.Absolute, out _))
+        {
+            return null;
         }
+
+        source = WebUtility.HtmlDecode(source);
+        var chapterDirectory = Path.GetDirectoryName(chapterPath)?.Replace('\\', '/') ?? string.Empty;
+        var archivePath = NormalizeZipPath(string.IsNullOrWhiteSpace(chapterDirectory)
+            ? source
+            : $"{chapterDirectory}/{source}");
+        archivePath = RemoveFragment(archivePath.Split('?', 2)[0]);
+        var imageEntry = archive.Entries.FirstOrDefault(entry =>
+            string.Equals(entry.FullName, archivePath, StringComparison.OrdinalIgnoreCase));
+        if (imageEntry is null || imageEntry.Length == 0)
+        {
+            return null;
+        }
+
+        Directory.CreateDirectory(imagesFolder);
+        var extension = Path.GetExtension(imageEntry.FullName);
+        if (string.IsNullOrWhiteSpace(extension) || extension.Length > 8)
+        {
+            extension = ".img";
+        }
+
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(archivePath)))[..20]
+            .ToLowerInvariant();
+        var localPath = Path.Combine(imagesFolder, $"{hash}{extension.ToLowerInvariant()}");
+        if (!File.Exists(localPath) || new FileInfo(localPath).Length != imageEntry.Length)
+        {
+            using var sourceStream = imageEntry.Open();
+            using var destinationStream = File.Create(localPath);
+            sourceStream.CopyTo(destinationStream);
+        }
+
+        return new ReaderBlock
+        {
+            Kind = ReaderBlockKind.Image,
+            Centered = true,
+            ImagePath = localPath,
+            ImageWidth = ReadPositiveDoubleAttribute(attributes, "data-width", "width"),
+            ImageHeight = ReadPositiveDoubleAttribute(attributes, "data-height", "height"),
+            ImageAltText = ReadHtmlAttribute(attributes, "alt") ?? string.Empty
+        };
+    }
+
+    private static string? ReadHtmlAttribute(string attributes, string name)
+    {
+        var match = Regex.Match(
+            attributes,
+            $@"(?:^|\s){Regex.Escape(name)}\s*=\s*(?:[""'](?<value>.*?)[""']|(?<value>[^\s>]+))",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        return match.Success ? match.Groups["value"].Value.Trim() : null;
+    }
+
+    private static double ReadPositiveDoubleAttribute(string attributes, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            var value = ReadHtmlAttribute(attributes, name);
+            if (double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var result)
+                && result > 0)
+            {
+                return result;
+            }
+        }
+
+        return 0;
     }
 
     private static string HtmlToPlainText(string html)
@@ -533,6 +685,7 @@ public sealed class LocalLibraryStore
 
         return new ReaderDocument
         {
+            FormatVersion = ReaderDocumentFormatVersion,
             BookId = book.Id,
             Title = book.Title,
             Chapters =

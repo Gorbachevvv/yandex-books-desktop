@@ -1,11 +1,15 @@
 using System.Diagnostics;
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using Windows.Storage.Pickers;
 using Windows.System;
@@ -17,17 +21,30 @@ namespace YandexBooksDesktop;
 
 public sealed partial class MainWindow : Window
 {
+    private const int DefaultWindowWidth = 1320;
+    private const int DefaultWindowHeight = 860;
+    private const int MinWindowWidth = 1040;
+    private const int MinWindowHeight = 700;
+    private const double CompactLayoutWidth = 1160;
+    private const int GwlWndProc = -4;
+    private const uint WmGetMinMaxInfo = 0x0024;
+
     private readonly MainViewModel _viewModel = new();
     private DispatcherTimer? _syncTimer;
     private CancellationTokenSource? _progressSaveDelay;
+    private WndProcDelegate? _subclassWndProc;
+    private IntPtr _hwnd;
+    private IntPtr _oldWndProc;
     private bool _loaded;
     private bool _readerChromeHidden;
     private bool _updatingReaderProgressSlider;
+    private bool _syncingThemeControls;
 
     public MainWindow()
     {
         InitializeComponent();
         WindowRoot.DataContext = _viewModel;
+        WindowRoot.ActualThemeChanged += WindowRoot_ActualThemeChanged;
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
         Closed += MainWindow_Closed;
         ConfigureWindow();
@@ -43,6 +60,8 @@ public sealed partial class MainWindow : Window
 
         _loaded = true;
         await _viewModel.InitializeAsync();
+        ApplyAppTheme(_viewModel.AppTheme);
+        SyncThemeControls();
         SyncReaderProgressSlider();
         StartSyncTimer();
     }
@@ -51,7 +70,9 @@ public sealed partial class MainWindow : Window
     {
         _syncTimer?.Stop();
         _progressSaveDelay?.Cancel();
+        WindowRoot.ActualThemeChanged -= WindowRoot_ActualThemeChanged;
         _viewModel.PropertyChanged -= ViewModel_PropertyChanged;
+        RestoreWindowSubclass();
     }
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -72,6 +93,11 @@ public sealed partial class MainWindow : Window
             case nameof(MainViewModel.ReaderProgress):
                 SyncReaderProgressSlider();
                 break;
+
+            case nameof(MainViewModel.AppTheme):
+                ApplyAppTheme(_viewModel.AppTheme);
+                SyncThemeControls();
+                break;
         }
     }
 
@@ -79,11 +105,15 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            var hwnd = WindowNative.GetWindowHandle(this);
-            var windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
+            _hwnd = WindowNative.GetWindowHandle(this);
+            InstallMinSizeHook(_hwnd);
+
+            var windowId = Win32Interop.GetWindowIdFromWindow(_hwnd);
             var appWindow = AppWindow.GetFromWindowId(windowId);
             appWindow.Title = "Яндекс Книги Desktop";
-            appWindow.Resize(new SizeInt32(1320, 860));
+            appWindow.Resize(new SizeInt32(
+                ScaleForWindowDpi(_hwnd, DefaultWindowWidth),
+                ScaleForWindowDpi(_hwnd, DefaultWindowHeight)));
 
             // Unpackaged WinUI apps don't get a window/taskbar icon automatically —
             // set it explicitly from the bundled .ico.
@@ -93,22 +123,7 @@ public sealed partial class MainWindow : Window
                 appWindow.SetIcon(iconPath);
             }
 
-            if (AppWindowTitleBar.IsCustomizationSupported())
-            {
-                var titleBar = appWindow.TitleBar;
-                titleBar.BackgroundColor = Windows.UI.Color.FromArgb(255, 25, 24, 22);
-                titleBar.ForegroundColor = Windows.UI.Color.FromArgb(255, 244, 239, 231);
-                titleBar.InactiveBackgroundColor = Windows.UI.Color.FromArgb(255, 25, 24, 22);
-                titleBar.InactiveForegroundColor = Windows.UI.Color.FromArgb(255, 189, 180, 170);
-                titleBar.ButtonBackgroundColor = Windows.UI.Color.FromArgb(255, 25, 24, 22);
-                titleBar.ButtonForegroundColor = Windows.UI.Color.FromArgb(255, 244, 239, 231);
-                titleBar.ButtonHoverBackgroundColor = Windows.UI.Color.FromArgb(255, 74, 67, 58);
-                titleBar.ButtonHoverForegroundColor = Windows.UI.Color.FromArgb(255, 244, 239, 231);
-                titleBar.ButtonPressedBackgroundColor = Windows.UI.Color.FromArgb(255, 58, 53, 46);
-                titleBar.ButtonPressedForegroundColor = Windows.UI.Color.FromArgb(255, 244, 239, 231);
-                titleBar.ButtonInactiveBackgroundColor = Windows.UI.Color.FromArgb(255, 25, 24, 22);
-                titleBar.ButtonInactiveForegroundColor = Windows.UI.Color.FromArgb(255, 189, 180, 170);
-            }
+            ApplyTitleBarTheme(WindowRoot.ActualTheme);
         }
         catch
         {
@@ -131,6 +146,98 @@ public sealed partial class MainWindow : Window
         if (args.SelectedItemContainer?.Tag is string tag)
         {
             ShowPage(tag);
+        }
+    }
+
+    private void WindowRoot_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateResponsiveLayout(e.NewSize.Width);
+        UpdateReaderViewport();
+    }
+
+    private void WindowRoot_ActualThemeChanged(FrameworkElement sender, object args)
+    {
+        ApplyTitleBarTheme(sender.ActualTheme);
+    }
+
+    private void ThemeRadio_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_syncingThemeControls)
+        {
+            return;
+        }
+
+        if (sender is RadioButton { Tag: string theme })
+        {
+            _viewModel.AppTheme = theme;
+        }
+    }
+
+    private void ApplyAppTheme(string theme)
+    {
+        WindowRoot.RequestedTheme = theme switch
+        {
+            "Light" => ElementTheme.Light,
+            "Dark" => ElementTheme.Dark,
+            _ => ElementTheme.Default
+        };
+
+        ApplyTitleBarTheme(WindowRoot.ActualTheme);
+    }
+
+    private void SyncThemeControls()
+    {
+        _syncingThemeControls = true;
+        try
+        {
+            ThemeSystemRadio.IsChecked = _viewModel.AppTheme == "System";
+            ThemeLightRadio.IsChecked = _viewModel.AppTheme == "Light";
+            ThemeDarkRadio.IsChecked = _viewModel.AppTheme == "Dark";
+        }
+        finally
+        {
+            _syncingThemeControls = false;
+        }
+    }
+
+    private void ApplyTitleBarTheme(ElementTheme actualTheme)
+    {
+        try
+        {
+            if (!AppWindowTitleBar.IsCustomizationSupported() || _hwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            var windowId = Win32Interop.GetWindowIdFromWindow(_hwnd);
+            var titleBar = AppWindow.GetFromWindowId(windowId).TitleBar;
+            var light = actualTheme == ElementTheme.Light;
+
+            titleBar.BackgroundColor = light
+                ? Windows.UI.Color.FromArgb(255, 244, 240, 232)
+                : Windows.UI.Color.FromArgb(255, 25, 24, 22);
+            titleBar.ForegroundColor = light
+                ? Windows.UI.Color.FromArgb(255, 32, 28, 24)
+                : Windows.UI.Color.FromArgb(255, 244, 239, 231);
+            titleBar.InactiveBackgroundColor = titleBar.BackgroundColor;
+            titleBar.InactiveForegroundColor = light
+                ? Windows.UI.Color.FromArgb(255, 118, 110, 102)
+                : Windows.UI.Color.FromArgb(255, 189, 180, 170);
+            titleBar.ButtonBackgroundColor = titleBar.BackgroundColor;
+            titleBar.ButtonForegroundColor = titleBar.ForegroundColor;
+            titleBar.ButtonHoverBackgroundColor = light
+                ? Windows.UI.Color.FromArgb(255, 226, 216, 200)
+                : Windows.UI.Color.FromArgb(255, 74, 67, 58);
+            titleBar.ButtonHoverForegroundColor = titleBar.ForegroundColor;
+            titleBar.ButtonPressedBackgroundColor = light
+                ? Windows.UI.Color.FromArgb(255, 214, 207, 196)
+                : Windows.UI.Color.FromArgb(255, 58, 53, 46);
+            titleBar.ButtonPressedForegroundColor = titleBar.ForegroundColor;
+            titleBar.ButtonInactiveBackgroundColor = titleBar.BackgroundColor;
+            titleBar.ButtonInactiveForegroundColor = titleBar.InactiveForegroundColor;
+        }
+        catch
+        {
         }
     }
 
@@ -187,6 +294,25 @@ public sealed partial class MainWindow : Window
         await _viewModel.SearchAsync();
     }
 
+    private void LibrarySearchFlyout_Opened(object sender, object e)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            LibrarySearchBox.Focus(FocusState.Programmatic);
+            LibrarySearchBox.SelectAll();
+        });
+    }
+
+    private void LibrarySearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key is VirtualKey.Enter or VirtualKey.Escape)
+        {
+            e.Handled = true;
+            LibrarySearchFlyout.Hide();
+            WindowRoot.Focus(FocusState.Programmatic);
+        }
+    }
+
     private async void SearchTextBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key == VirtualKey.Enter)
@@ -207,7 +333,7 @@ public sealed partial class MainWindow : Window
 
     private async void ReadBook_Click(object sender, RoutedEventArgs e)
     {
-        if (GetBookFromSender(sender) is { } book)
+        if (GetBookFromSender(sender) is { CanReadOffline: true } book)
         {
             await _viewModel.OpenReaderAsync(book);
             SelectPage("reader");
@@ -394,17 +520,40 @@ public sealed partial class MainWindow : Window
     private void SetReaderChromeHidden(bool hidden)
     {
         _readerChromeHidden = hidden;
-        AppStatusCard.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
         ReaderToolbar.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
         ReaderPreviousRail.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
         ReaderNextRail.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
         ReaderWorkspace.ColumnDefinitions[0].Width = hidden ? new GridLength(0) : new GridLength(48);
         ReaderWorkspace.ColumnDefinitions[2].Width = hidden ? new GridLength(0) : new GridLength(48);
-        AppContentRoot.Padding = hidden ? new Thickness(6, 6, 12, 12) : new Thickness(24);
-        AppContentRoot.RowSpacing = hidden ? 8 : 20;
-        RootNav.PaneDisplayMode = hidden ? NavigationViewPaneDisplayMode.LeftMinimal : NavigationViewPaneDisplayMode.Left;
-        RootNav.IsPaneOpen = false;
+        if (hidden)
+        {
+            AppContentRoot.Padding = new Thickness(6, 6, 12, 12);
+            PaneFooterContent.Visibility = Visibility.Collapsed;
+            RootNav.PaneDisplayMode = NavigationViewPaneDisplayMode.LeftMinimal;
+            RootNav.IsPaneOpen = false;
+        }
+        else
+        {
+            UpdateResponsiveLayout(WindowRoot.ActualWidth);
+        }
+
         ReaderChromeIcon.Glyph = hidden ? "\uE73F" : "\uE740";
+    }
+
+    private void UpdateResponsiveLayout(double width)
+    {
+        if (_readerChromeHidden)
+        {
+            return;
+        }
+
+        var compact = width > 0 && width < CompactLayoutWidth;
+        RootNav.PaneDisplayMode = compact
+            ? NavigationViewPaneDisplayMode.LeftCompact
+            : NavigationViewPaneDisplayMode.Left;
+        RootNav.IsPaneOpen = !compact;
+        PaneFooterContent.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        AppContentRoot.Padding = compact ? new Thickness(18) : new Thickness(24);
     }
 
     private void UpdateReaderViewport()
@@ -480,6 +629,17 @@ public sealed partial class MainWindow : Window
 
         foreach (var block in blocks)
         {
+            if (block.Kind == ReaderBlockKind.Image)
+            {
+                var imageParagraph = CreateImageParagraph(target, block);
+                if (imageParagraph is not null)
+                {
+                    target.Blocks.Add(imageParagraph);
+                }
+
+                continue;
+            }
+
             var paragraph = new Paragraph
             {
                 LineHeight = GetBlockLineHeight(block.Kind),
@@ -490,15 +650,66 @@ public sealed partial class MainWindow : Window
                 TextIndent = block.Kind == ReaderBlockKind.Paragraph && !block.Centered ? 28 : 0
             };
 
-            paragraph.Inlines.Add(new Run
+            var run = new Run
             {
                 Text = GetBlockText(block),
                 FontSize = GetBlockFontSize(block.Kind),
                 FontWeight = GetBlockWeight(block.Kind)
-            });
+            };
+            if (block.Kind == ReaderBlockKind.ImageCaption)
+            {
+                run.FontStyle = Windows.UI.Text.FontStyle.Italic;
+            }
+
+            paragraph.Inlines.Add(run);
 
             target.Blocks.Add(paragraph);
         }
+    }
+
+    private Paragraph? CreateImageParagraph(RichTextBlock target, ReaderBlock block)
+    {
+        if (string.IsNullOrWhiteSpace(block.ImagePath) || !File.Exists(block.ImagePath))
+        {
+            return null;
+        }
+
+        var availableWidth = Math.Max(240, target.ActualWidth - 8);
+        var availableHeight = Math.Max(180, Math.Max(target.ActualHeight, ReaderPagesGrid.ActualHeight) * 0.72);
+        var width = block.ImageWidth > 0 ? block.ImageWidth : availableWidth;
+        var height = block.ImageHeight > 0 ? block.ImageHeight : availableHeight;
+        var scale = Math.Min(1, Math.Min(availableWidth / width, availableHeight / height));
+
+        var image = new Image
+        {
+            Source = CreateReaderImageSource(block.ImagePath),
+            Width = Math.Max(1, width * scale),
+            Height = Math.Max(1, height * scale),
+            MaxWidth = availableWidth,
+            MaxHeight = availableHeight,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        if (!string.IsNullOrWhiteSpace(block.ImageAltText))
+        {
+            ToolTipService.SetToolTip(image, block.ImageAltText);
+        }
+
+        var paragraph = new Paragraph
+        {
+            TextAlignment = TextAlignment.Center,
+            Margin = GetBlockMargin(ReaderBlockKind.Image)
+        };
+        paragraph.Inlines.Add(new InlineUIContainer { Child = image });
+        return paragraph;
+    }
+
+    private static ImageSource CreateReaderImageSource(string path)
+    {
+        var uri = new Uri(Path.GetFullPath(path));
+        return string.Equals(Path.GetExtension(path), ".svg", StringComparison.OrdinalIgnoreCase)
+            ? new SvgImageSource(uri)
+            : new BitmapImage(uri);
     }
 
     private double GetBlockFontSize(ReaderBlockKind kind)
@@ -509,6 +720,7 @@ public sealed partial class MainWindow : Window
             ReaderBlockKind.Subtitle => _viewModel.ReaderFontSize + 4,
             ReaderBlockKind.Quote => _viewModel.ReaderFontSize - 1,
             ReaderBlockKind.ListItem => _viewModel.ReaderFontSize - 0.5,
+            ReaderBlockKind.ImageCaption => Math.Max(12, _viewModel.ReaderFontSize - 3),
             _ => _viewModel.ReaderFontSize
         };
     }
@@ -532,6 +744,8 @@ public sealed partial class MainWindow : Window
             ReaderBlockKind.Quote => new Thickness(34, 10, 24, 14),
             ReaderBlockKind.ListItem => new Thickness(20, 4, 0, 8),
             ReaderBlockKind.Separator => new Thickness(0, 18, 0, 18),
+            ReaderBlockKind.Image => new Thickness(0, 8, 0, 8),
+            ReaderBlockKind.ImageCaption => new Thickness(24, 0, 24, 18),
             _ => new Thickness(0, 0, 0, 16)
         };
     }
@@ -611,6 +825,13 @@ public sealed partial class MainWindow : Window
         await Launcher.LaunchUriAsync(new Uri(_viewModel.OAuthAuthorizeUrl));
     }
 
+    private void CopyOAuthUrl_Click(object sender, RoutedEventArgs e)
+    {
+        var package = new DataPackage();
+        package.SetText(_viewModel.OAuthAuthorizeUrl);
+        Clipboard.SetContent(package);
+    }
+
     private async void SaveToken_Click(object sender, RoutedEventArgs e)
     {
         await _viewModel.SaveTokenAsync(TokenBox.Password);
@@ -638,4 +859,85 @@ public sealed partial class MainWindow : Window
     {
         return (sender as FrameworkElement)?.Tag as BookItem;
     }
+
+    private void InstallMinSizeHook(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || _oldWndProc != IntPtr.Zero)
+        {
+            return;
+        }
+
+        _subclassWndProc = WindowSubclassProc;
+        _oldWndProc = SetWindowLongPtr(hwnd, GwlWndProc, Marshal.GetFunctionPointerForDelegate(_subclassWndProc));
+    }
+
+    private void RestoreWindowSubclass()
+    {
+        if (_hwnd == IntPtr.Zero || _oldWndProc == IntPtr.Zero)
+        {
+            return;
+        }
+
+        SetWindowLongPtr(_hwnd, GwlWndProc, _oldWndProc);
+        _oldWndProc = IntPtr.Zero;
+        _subclassWndProc = null;
+    }
+
+    private IntPtr WindowSubclassProc(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam)
+    {
+        if (message == WmGetMinMaxInfo)
+        {
+            var minMaxInfo = Marshal.PtrToStructure<MinMaxInfo>(lParam);
+            minMaxInfo.MinTrackSize.X = ScaleForWindowDpi(hWnd, MinWindowWidth);
+            minMaxInfo.MinTrackSize.Y = ScaleForWindowDpi(hWnd, MinWindowHeight);
+            Marshal.StructureToPtr(minMaxInfo, lParam, false);
+            return IntPtr.Zero;
+        }
+
+        return CallWindowProc(_oldWndProc, hWnd, message, wParam, lParam);
+    }
+
+    private static IntPtr SetWindowLongPtr(IntPtr hWnd, int index, IntPtr newLong)
+    {
+        return IntPtr.Size == 8
+            ? SetWindowLongPtr64(hWnd, index, newLong)
+            : new IntPtr(SetWindowLong32(hWnd, index, newLong.ToInt32()));
+    }
+
+    private static int ScaleForWindowDpi(IntPtr hWnd, int value)
+    {
+        var dpi = hWnd == IntPtr.Zero ? 96u : GetDpiForWindow(hWnd);
+        return (int)Math.Ceiling(value * (dpi / 96d));
+    }
+
+    private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MinMaxInfo
+    {
+        public Point Reserved;
+        public Point MaxSize;
+        public Point MaxPosition;
+        public Point MinTrackSize;
+        public Point MaxTrackSize;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+    private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallWindowProc(IntPtr lpPrevWndFunc, IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 }

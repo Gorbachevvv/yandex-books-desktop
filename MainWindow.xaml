@@ -12,8 +12,26 @@
         <MicaBackdrop />
     </Window.SystemBackdrop>
 
-    <Grid Loaded="WindowRoot_Loaded" KeyDown="WindowRoot_KeyDown" x:Name="WindowRoot" Background="{ThemeResource AppBackgroundBrush}"                                                         IsTabStop="True">
+    <Grid Loaded="WindowRoot_Loaded" SizeChanged="WindowRoot_SizeChanged" KeyDown="WindowRoot_KeyDown" x:Name="WindowRoot" Background="{ThemeResource AppBackgroundBrush}"                                                         IsTabStop="True">
         <Grid.Resources>
+            <Style x:Key="BookGridViewItemStyle" TargetType="GridViewItem">
+                <Setter Property="Width" Value="268" />
+                <Setter Property="Height" Value="372" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Margin" Value="0" />
+                <Setter Property="HorizontalContentAlignment" Value="Left" />
+                <Setter Property="VerticalContentAlignment" Value="Top" />
+            </Style>
+
+            <Style x:Key="SearchGridViewItemStyle" TargetType="GridViewItem">
+                <Setter Property="Width" Value="268" />
+                <Setter Property="Height" Value="344" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Margin" Value="0" />
+                <Setter Property="HorizontalContentAlignment" Value="Left" />
+                <Setter Property="VerticalContentAlignment" Value="Top" />
+            </Style>
+
             <DataTemplate x:Key="BookCardTemplate">
                 <Border Width="252" Height="356" Style="{StaticResource CardBorderStyle}">
                     <Grid RowDefinitions="Auto,*,Auto" RowSpacing="10">
@@ -48,7 +66,7 @@
                         </StackPanel>
 
                         <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
-                            <Button Click="ReadBook_Click" Style="{StaticResource IconButtonStyle}" Tag="{Binding}"                        ToolTipService.ToolTip="Читать">
+                            <Button Click="ReadBook_Click" Style="{StaticResource IconButtonStyle}" Tag="{Binding}" Visibility="{Binding CanReadOffline, Converter={StaticResource BoolToVisibility}}"                        ToolTipService.ToolTip="Читать">
                                 <FontIcon Glyph="&#xE8A5;" FontSize="15" />
                             </Button>
                             <Button Click="DownloadBook_Click" Style="{StaticResource IconButtonStyle}" Tag="{Binding}"                            ToolTipService.ToolTip="Скачать для оффлайна">
@@ -122,7 +140,7 @@
                         <FontIcon Glyph="&#xE721;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Читалка" Tag="reader">
+                <NavigationViewItem Content="Читалка" Tag="reader" Visibility="{Binding HasSelectedBook, Converter={StaticResource BoolToVisibility}}">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE8A5;" />
                     </NavigationViewItem.Icon>
@@ -145,35 +163,38 @@
             </NavigationView.MenuItems>
 
             <NavigationView.PaneFooter>
-                <StackPanel Padding="16" Spacing="4">
-                    <TextBlock Text="{Binding ProfileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="{Binding TokenStateLabel}" FontSize="11" Foreground="{ThemeResource MutedBrush}" TextWrapping="Wrap" />
+                <StackPanel x:Name="PaneFooterContent" Padding="16" Spacing="10">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="{Binding ProfileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding TokenStateLabel}" FontSize="11" Foreground="{ThemeResource MutedBrush}" TextWrapping="Wrap" MaxLines="2" />
+                    </StackPanel>
+                    <Border Height="1" Background="{ThemeResource DividerBrush}" />
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                        <FontIcon Glyph="&#xE895;" FontSize="14" Foreground="{ThemeResource MutedBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                        <StackPanel Grid.Column="1" Spacing="3">
+                            <TextBlock Text="{Binding StatusText}" FontSize="11" Foreground="{ThemeResource InkBrush}" TextWrapping="Wrap" MaxLines="2" />
+                            <TextBlock Text="{Binding LastSyncLabel}" FontSize="11" Foreground="{ThemeResource MutedBrush}" TextWrapping="Wrap" MaxLines="2" />
+                        </StackPanel>
+                        <Grid Grid.Column="2" Width="36" Height="36">
+                            <Button Click="Sync_Click" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Синхронизировать">
+                                <FontIcon Glyph="&#xE895;" FontSize="15" />
+                            </Button>
+                            <ProgressRing Width="18" Height="18" HorizontalAlignment="Right" VerticalAlignment="Top" IsActive="{Binding IsBusy}" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                        </Grid>
+                    </Grid>
                 </StackPanel>
             </NavigationView.PaneFooter>
 
-            <Grid x:Name="AppContentRoot" Background="{ThemeResource AppBackgroundBrush}" Padding="24" RowDefinitions="Auto,*" RowSpacing="20">
-                <Border x:Name="AppStatusCard" Style="{StaticResource CardBorderStyle}" Padding="18">
-                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
-                        <StackPanel Spacing="4">
-                            <TextBlock Text="Яндекс Книги Desktop" FontSize="20" FontWeight="SemiBold" Foreground="{ThemeResource InkBrush}" />
-                            <TextBlock Text="{Binding StatusText}" Foreground="{ThemeResource MutedBrush}" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <ProgressRing Grid.Column="1" Width="28" Height="28" IsActive="{Binding IsBusy}" />
-                        <Button Click="Sync_Click" Grid.Column="2"                    ToolTipService.ToolTip="Синхронизировать">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <FontIcon Glyph="&#xE895;" FontSize="15" />
-                                <TextBlock Text="Синхронизация" />
-                            </StackPanel>
-                        </Button>
-                    </Grid>
-                </Border>
-
-                <Grid Grid.Row="1">
+            <Grid x:Name="AppContentRoot" Background="{ThemeResource AppBackgroundBrush}" Padding="24">
+                <Grid>
                     <Grid x:Name="LibraryPage" RowDefinitions="Auto,*" RowSpacing="16">
-                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
+                        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
                             <StackPanel>
                                 <TextBlock Text="Библиотека" Style="{StaticResource SectionTitleStyle}" />
-                                <TextBlock Text="{Binding BookCountLabel}" Style="{StaticResource SectionSubtitleStyle}" />
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                    <TextBlock Text="{Binding BookCountLabel}" Style="{StaticResource SectionSubtitleStyle}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding LastSyncLabel}" Style="{StaticResource SectionSubtitleStyle}" TextTrimming="CharacterEllipsis" MaxLines="1" />
+                                </Grid>
                                 <StackPanel Orientation="Horizontal" Spacing="16" Margin="0,8,0,0">
                                     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                         <Border Width="14" Height="6" CornerRadius="3" Background="{ThemeResource SuccessBrush}" />
@@ -185,23 +206,34 @@
                                     </StackPanel>
                                 </StackPanel>
                             </StackPanel>
-                            <Button Click="RefreshLibrary_Click" Grid.Column="1"                             >
+                            <Button Grid.Column="1" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Поиск по библиотеке">
+                                <Button.Flyout>
+                                    <Flyout x:Name="LibrarySearchFlyout" Opened="LibrarySearchFlyout_Opened" Placement="Bottom">
+                                        <TextBox KeyDown="LibrarySearchBox_KeyDown" x:Name="LibrarySearchBox"
+                                            Width="300"
+                                            Text="{Binding LibrarySearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                            PlaceholderText="Название, автор или статус" />
+                                    </Flyout>
+                                </Button.Flyout>
+                                <FontIcon Glyph="&#xE721;" FontSize="15" />
+                            </Button>
+                            <Button Click="Sync_Click" Grid.Column="2" ToolTipService.ToolTip="Обновить библиотеку и отправить очередь"                             >
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE72C;" FontSize="15" />
                                     <TextBlock Text="Обновить" />
                                 </StackPanel>
                             </Button>
-                            <Button Click="OpenSettings_Click" Grid.Column="2"                           >
+                            <Button Click="OpenSettings_Click" Grid.Column="3"                           >
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE713;" FontSize="15" />
                                     <TextBlock Text="Токен" />
                                 </StackPanel>
                             </Button>
                         </Grid>
-                        <GridView Grid.Row="1" ItemsSource="{Binding LibraryBooks}" ItemTemplate="{StaticResource BookCardTemplate}" SelectionMode="None" Padding="0,0,12,12">
+                        <GridView Grid.Row="1" ItemsSource="{Binding LibraryBooks}" ItemTemplate="{StaticResource BookCardTemplate}" ItemContainerStyle="{StaticResource BookGridViewItemStyle}" SelectionMode="None" Padding="0,2,12,20">
                             <GridView.ItemsPanel>
                                 <ItemsPanelTemplate>
-                                    <ItemsWrapGrid Orientation="Horizontal" />
+                                    <ItemsWrapGrid Orientation="Horizontal" ItemWidth="268" ItemHeight="372" />
                                 </ItemsPanelTemplate>
                             </GridView.ItemsPanel>
                         </GridView>
@@ -223,10 +255,10 @@
                                 </Button>
                             </Grid>
                         </Grid>
-                        <GridView Grid.Row="1" ItemsSource="{Binding SearchResults}" ItemTemplate="{StaticResource SearchCardTemplate}" SelectionMode="None" Padding="0,0,12,12">
+                        <GridView Grid.Row="1" ItemsSource="{Binding SearchResults}" ItemTemplate="{StaticResource SearchCardTemplate}" ItemContainerStyle="{StaticResource SearchGridViewItemStyle}" SelectionMode="None" Padding="0,2,12,20">
                             <GridView.ItemsPanel>
                                 <ItemsPanelTemplate>
-                                    <ItemsWrapGrid Orientation="Horizontal" />
+                                    <ItemsWrapGrid Orientation="Horizontal" ItemWidth="268" ItemHeight="344" />
                                 </ItemsPanelTemplate>
                             </GridView.ItemsPanel>
                         </GridView>
@@ -324,20 +356,32 @@
                                 </StackPanel>
                             </Button>
                         </Grid>
-                        <GridView Grid.Row="1" ItemsSource="{Binding OfflineBooks}" ItemTemplate="{StaticResource BookCardTemplate}" SelectionMode="None" Padding="0,0,12,12">
+                        <GridView Grid.Row="1" ItemsSource="{Binding OfflineBooks}" ItemTemplate="{StaticResource BookCardTemplate}" ItemContainerStyle="{StaticResource BookGridViewItemStyle}" SelectionMode="None" Padding="0,2,12,20">
                             <GridView.ItemsPanel>
                                 <ItemsPanelTemplate>
-                                    <ItemsWrapGrid Orientation="Horizontal" />
+                                    <ItemsWrapGrid Orientation="Horizontal" ItemWidth="268" ItemHeight="372" />
                                 </ItemsPanelTemplate>
                             </GridView.ItemsPanel>
                         </GridView>
                     </Grid>
 
                     <Grid x:Name="SyncPage" Visibility="Collapsed" RowDefinitions="Auto,Auto,*" RowSpacing="14">
-                        <StackPanel>
-                            <TextBlock Text="Синхронизация" Style="{StaticResource SectionTitleStyle}" />
-                            <TextBlock Text="{Binding QueueCountLabel}" Style="{StaticResource SectionSubtitleStyle}" />
-                        </StackPanel>
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                            <StackPanel>
+                                <TextBlock Text="Синхронизация" Style="{StaticResource SectionTitleStyle}" />
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                    <TextBlock Text="{Binding QueueCountLabel}" Style="{StaticResource SectionSubtitleStyle}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding LastSyncLabel}" Style="{StaticResource SectionSubtitleStyle}" TextTrimming="CharacterEllipsis" MaxLines="1" />
+                                </Grid>
+                            </StackPanel>
+                            <ProgressRing Grid.Column="1" Width="28" Height="28" IsActive="{Binding IsBusy}" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" VerticalAlignment="Center" />
+                            <Button Click="Sync_Click" Grid.Column="2" ToolTipService.ToolTip="Синхронизировать сейчас">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE895;" FontSize="15" />
+                                    <TextBlock Text="Синхронизировать" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
                         <InfoBar Grid.Row="1" IsOpen="True" Severity="Informational" Title="Состояние" Message="{Binding SyncStatus}" />
                         <ListView Grid.Row="2" ItemsSource="{Binding PendingOperations}">
                             <ListView.ItemTemplate>
@@ -363,9 +407,22 @@
                             <TextBlock Text="{Binding TokenStateLabel}" Style="{StaticResource SectionSubtitleStyle}" />
                         </StackPanel>
                         <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" HorizontalAlignment="Left" Width="620">
-                            <StackPanel Spacing="14">
-                                <TextBlock Text="OAuth" FontSize="18" FontWeight="SemiBold" />
-                                <PasswordBox x:Name="TokenBox" PlaceholderText="y0_AgAAAA..." />
+                            <StackPanel Spacing="22">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="Оформление" FontSize="18" FontWeight="SemiBold" />
+                                    <StackPanel Orientation="Horizontal" Spacing="18">
+                                        <RadioButton x:Name="ThemeSystemRadio" Checked="ThemeRadio_Checked" Tag="System" GroupName="AppTheme" Content="Системная" />
+                                        <RadioButton x:Name="ThemeLightRadio" Checked="ThemeRadio_Checked" Tag="Light" GroupName="AppTheme" Content="Белая" />
+                                        <RadioButton x:Name="ThemeDarkRadio" Checked="ThemeRadio_Checked" Tag="Dark" GroupName="AppTheme" Content="Тёмная" />
+                                    </StackPanel>
+                                    <TextBlock Text="Системная тема повторяет режим Windows; белая и тёмная фиксируют оформление только для этого приложения." Style="{StaticResource SectionSubtitleStyle}" />
+                                </StackPanel>
+
+                                <Border Height="1" Background="{ThemeResource DividerBrush}" />
+
+                                <StackPanel Spacing="14">
+                                    <TextBlock Text="OAuth" FontSize="18" FontWeight="SemiBold" />
+                                    <PasswordBox x:Name="TokenBox" PlaceholderText="y0_AgAAAA..." />
                                 <StackPanel Orientation="Horizontal" Spacing="10">
                                     <Button Click="SaveToken_Click"                        >
                                         <StackPanel Orientation="Horizontal" Spacing="8">
@@ -373,9 +430,52 @@
                                             <TextBlock Text="Сохранить" />
                                         </StackPanel>
                                     </Button>
-                                    <Button Click="OpenOAuth_Click"                        >
+                                    <Button>
+                                        <Button.Flyout>
+                                            <Flyout Placement="Top">
+                                                <StackPanel Width="410" Spacing="14">
+                                                    <StackPanel Spacing="4">
+                                                        <TextBlock Text="Как получить OAuth-токен" FontSize="18" FontWeight="SemiBold" />
+                                                        <TextBlock Text="Самый короткий путь — открыть страницу Яндекса кнопкой ниже и скопировать access_token из адресной строки после входа." Style="{StaticResource SectionSubtitleStyle}" />
+                                                    </StackPanel>
+
+                                                    <Grid ColumnDefinitions="28,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
+                                                        <TextBlock Text="1" FontWeight="SemiBold" Foreground="{ThemeResource AccentBrush}" />
+                                                        <TextBlock Grid.Column="1" Text="Нажмите «Открыть страницу Яндекса» и войдите в тот аккаунт, где есть подписка на книги." TextWrapping="Wrap" />
+
+                                                        <TextBlock Grid.Row="1" Text="2" FontWeight="SemiBold" Foreground="{ThemeResource AccentBrush}" />
+                                                        <TextBlock Grid.Row="1" Grid.Column="1" Text="После редиректа браузер может показать пустую страницу или ошибку — это нормально. Не закрывайте вкладку." TextWrapping="Wrap" />
+
+                                                        <TextBlock Grid.Row="2" Text="3" FontWeight="SemiBold" Foreground="{ThemeResource AccentBrush}" />
+                                                        <TextBlock Grid.Row="2" Grid.Column="1" Text="Скопируйте значение access_token из адресной строки. Можно проще: скопируйте всю адресную строку целиком." TextWrapping="Wrap" />
+
+                                                        <TextBlock Grid.Row="3" Text="4" FontWeight="SemiBold" Foreground="{ThemeResource AccentBrush}" />
+                                                        <TextBlock Grid.Row="3" Grid.Column="1" Text="Вставьте токен или весь скопированный адрес в поле OAuth и нажмите «Сохранить». Приложение само достанет токен, проверит его и сохранит в Windows Credential Locker." TextWrapping="Wrap" />
+                                                    </Grid>
+
+                                                    <Border Padding="10" CornerRadius="6" Background="{ThemeResource CoverPlaceholderBrush}">
+                                                        <TextBlock Text="Если браузер уже авторизован в Яндексе, обычно достаточно одного перехода по ссылке. Расширения, DevTools и ручной перехват запросов не нужны." FontSize="12" Foreground="{ThemeResource MutedBrush}" TextWrapping="Wrap" />
+                                                    </Border>
+
+                                                    <StackPanel Spacing="8">
+                                                        <Button Click="OpenOAuth_Click" HorizontalAlignment="Stretch">
+                                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                                <FontIcon Glyph="&#xE774;" FontSize="15" />
+                                                                <TextBlock Text="Открыть страницу Яндекса" />
+                                                            </StackPanel>
+                                                        </Button>
+                                                        <Button Click="CopyOAuthUrl_Click" HorizontalAlignment="Stretch">
+                                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                                <FontIcon Glyph="&#xE8C8;" FontSize="15" />
+                                                                <TextBlock Text="Скопировать ссылку" />
+                                                            </StackPanel>
+                                                        </Button>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Flyout>
+                                        </Button.Flyout>
                                         <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <FontIcon Glyph="&#xE774;" FontSize="15" />
+                                            <FontIcon Glyph="&#xE946;" FontSize="15" />
                                             <TextBlock Text="Получить токен" />
                                         </StackPanel>
                                     </Button>
@@ -386,8 +486,9 @@
                                         </StackPanel>
                                     </Button>
                                 </StackPanel>
-                                <TextBlock Text="Токен хранится в Windows Credential Locker. Локальная библиотека, обложки и импортированные тексты лежат в папке приложения." Style="{StaticResource SectionSubtitleStyle}" />
-                                <TextBlock Text="{Binding LocalFolderPath}" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource MutedBrush}" />
+                                    <TextBlock Text="Токен хранится в Windows Credential Locker. Локальная библиотека, обложки и импортированные тексты лежат в папке приложения." Style="{StaticResource SectionSubtitleStyle}" />
+                                    <TextBlock Text="{Binding LocalFolderPath}" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource MutedBrush}" />
+                                </StackPanel>
                             </StackPanel>
                         </Border>
                     </Grid>
