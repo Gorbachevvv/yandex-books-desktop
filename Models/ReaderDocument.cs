@@ -48,7 +48,9 @@ public enum ReaderBlockKind
     ListItem,
     Separator,
     Image,
-    ImageCaption
+    ImageCaption,
+    Code,
+    CodeCaption
 }
 
 public sealed class ReaderTocItem

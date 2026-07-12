@@ -640,6 +640,12 @@ public sealed partial class MainWindow : Window
                 continue;
             }
 
+            if (block.Kind == ReaderBlockKind.Code)
+            {
+                target.Blocks.Add(CreateCodeParagraph(target, block));
+                continue;
+            }
+
             var paragraph = new Paragraph
             {
                 LineHeight = GetBlockLineHeight(block.Kind),
@@ -665,6 +671,109 @@ public sealed partial class MainWindow : Window
 
             target.Blocks.Add(paragraph);
         }
+    }
+
+    private Paragraph CreateCodeParagraph(RichTextBlock target, ReaderBlock block)
+    {
+        var night = _viewModel.ReaderTheme == "Night";
+        var background = CreateBrush(night ? 0xFF1C1E22u : 0xFFF0EADDu);
+        var borderBrush = CreateBrush(night ? 0xFF3A3E46u : 0xFFD7CDBDu);
+        var foreground = CreateBrush(night ? 0xFFF1F2F4u : 0xFF25282Du);
+        var secondary = CreateBrush(night ? 0xFFAEB4BEu : 0xFF6E675Eu);
+        var availableWidth = Math.Max(260, target.ActualWidth - 4);
+        var codeFontSize = Math.Max(13, _viewModel.ReaderFontSize - 3);
+
+        var layout = new Grid();
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var headerGrid = new Grid { Padding = new Thickness(12, 4, 5, 4) };
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        headerGrid.Children.Add(new TextBlock
+        {
+            Text = "КОД",
+            FontSize = 10,
+            FontWeight = new Windows.UI.Text.FontWeight { Weight = 600 },
+            Foreground = secondary,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var copyButton = new Button
+        {
+            Width = 30,
+            Height = 28,
+            MinWidth = 30,
+            Padding = new Thickness(0),
+            Background = CreateBrush(0x00000000u),
+            Foreground = secondary,
+            Content = new FontIcon { Glyph = "\uE8C8", FontSize = 13 }
+        };
+        ToolTipService.SetToolTip(copyButton, "Копировать код");
+        copyButton.Click += (_, _) =>
+        {
+            var package = new DataPackage();
+            package.SetText(block.Text);
+            Clipboard.SetContent(package);
+        };
+        Grid.SetColumn(copyButton, 1);
+        headerGrid.Children.Add(copyButton);
+
+        var header = new Border
+        {
+            BorderBrush = borderBrush,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = headerGrid
+        };
+        layout.Children.Add(header);
+
+        var codeText = new TextBlock
+        {
+            Text = block.Text,
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = codeFontSize,
+            LineHeight = codeFontSize * 1.5,
+            Foreground = foreground,
+            TextWrapping = TextWrapping.NoWrap,
+            IsTextSelectionEnabled = true
+        };
+        var scroller = new ScrollViewer
+        {
+            Padding = new Thickness(14, 10, 14, 12),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Enabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollMode = ScrollMode.Disabled,
+            Content = codeText
+        };
+        Grid.SetRow(scroller, 1);
+        layout.Children.Add(scroller);
+
+        var container = new Border
+        {
+            Width = availableWidth,
+            Background = background,
+            BorderBrush = borderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Child = layout
+        };
+        var paragraph = new Paragraph
+        {
+            Margin = GetBlockMargin(ReaderBlockKind.Code),
+            TextAlignment = TextAlignment.Left
+        };
+        paragraph.Inlines.Add(new InlineUIContainer { Child = container });
+        return paragraph;
+    }
+
+    private static SolidColorBrush CreateBrush(uint argb)
+    {
+        return new SolidColorBrush(Windows.UI.Color.FromArgb(
+            (byte)(argb >> 24),
+            (byte)(argb >> 16),
+            (byte)(argb >> 8),
+            (byte)argb));
     }
 
     private Paragraph? CreateImageParagraph(RichTextBlock target, ReaderBlock block)
@@ -721,6 +830,7 @@ public sealed partial class MainWindow : Window
             ReaderBlockKind.Quote => _viewModel.ReaderFontSize - 1,
             ReaderBlockKind.ListItem => _viewModel.ReaderFontSize - 0.5,
             ReaderBlockKind.ImageCaption => Math.Max(12, _viewModel.ReaderFontSize - 3),
+            ReaderBlockKind.CodeCaption => Math.Max(12, _viewModel.ReaderFontSize - 2),
             _ => _viewModel.ReaderFontSize
         };
     }
@@ -746,6 +856,8 @@ public sealed partial class MainWindow : Window
             ReaderBlockKind.Separator => new Thickness(0, 18, 0, 18),
             ReaderBlockKind.Image => new Thickness(0, 8, 0, 8),
             ReaderBlockKind.ImageCaption => new Thickness(24, 0, 24, 18),
+            ReaderBlockKind.Code => new Thickness(0, 4, 0, 18),
+            ReaderBlockKind.CodeCaption => new Thickness(2, 8, 2, 6),
             _ => new Thickness(0, 0, 0, 16)
         };
     }
@@ -754,7 +866,9 @@ public sealed partial class MainWindow : Window
     {
         return new Windows.UI.Text.FontWeight
         {
-            Weight = kind is ReaderBlockKind.Title or ReaderBlockKind.Subtitle ? (ushort)600 : (ushort)400
+            Weight = kind is ReaderBlockKind.Title or ReaderBlockKind.Subtitle or ReaderBlockKind.CodeCaption
+                ? (ushort)600
+                : (ushort)400
         };
     }
 

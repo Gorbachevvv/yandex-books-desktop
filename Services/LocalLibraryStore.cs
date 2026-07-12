@@ -12,7 +12,7 @@ namespace YandexBooksDesktop.Services;
 
 public sealed class LocalLibraryStore
 {
-    private const int ReaderDocumentFormatVersion = 2;
+    private const int ReaderDocumentFormatVersion = 4;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -217,6 +217,7 @@ public sealed class LocalLibraryStore
         };
 
         var imagesFolder = Path.Combine(GetBookFolder(book.Id), "images");
+        var codeCssClasses = FindCodeCssClasses(archive);
 
         for (var index = 0; index < spineItems.Count; index++)
         {
@@ -225,7 +226,8 @@ public sealed class LocalLibraryStore
             using var entryStream = entry.Open();
             using var reader = new StreamReader(entryStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             var html = reader.ReadToEnd();
-            var blocks = HtmlToReaderBlocks(html, entry.FullName, archive, imagesFolder).ToList();
+            var blocks = CoalesceCodeBlocks(
+                HtmlToReaderBlocks(html, entry.FullName, archive, imagesFolder, codeCssClasses)).ToList();
             if (blocks.Count == 0)
             {
                 continue;
@@ -458,7 +460,8 @@ public sealed class LocalLibraryStore
         string html,
         string chapterPath,
         ZipArchive archive,
-        string imagesFolder)
+        string imagesFolder,
+        IReadOnlySet<string> codeCssClasses)
     {
         if (string.IsNullOrWhiteSpace(html))
         {
@@ -466,8 +469,23 @@ public sealed class LocalLibraryStore
         }
 
         var cleaned = Regex.Replace(html, @"<\s*(script|style)[^>]*>.*?<\s*/\s*\1\s*>", string.Empty, RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        var codeContainerHints = new List<string>
+        {
+            @"code(?:[-_ ]?(?:block|body|text|lines?))?",
+            @"source[-_ ]?code",
+            @"program(?:[-_ ]?(?:listing|code))?",
+            @"listing[-_ ]?(?:body|code|text)",
+            @"list[-_ ]?(?:first|last|one)",
+            @"verbatim",
+            @"terminal",
+            @"console",
+            @"shell",
+            @"monospace"
+        };
+        codeContainerHints.AddRange(codeCssClasses.Select(Regex.Escape));
+        var codeContainerHintPattern = string.Join('|', codeContainerHints);
         var blockRegex = new Regex(
-            @"<(?<tag>h[1-6]|p|blockquote|li|figcaption)\b(?<attrs>[^>]*)>(?<html>.*?)</\k<tag>>|<(?<imageTag>img|image)\b(?<imageAttrs>[^>]*)/?>",
+            $@"<(?<tag>h[1-6]|p|pre|code|tt|programlisting|screen|blockquote|li|figcaption)\b(?<attrs>[^>]*)>(?<html>.*?)</\k<tag>>|<(?<tag>div|section)\b(?<attrs>(?=[^>]*(?:class\s*=\s*[""'][^""']*(?:{codeContainerHintPattern})[^""']*[""']|style\s*=\s*[""'][^""']*(?:font-family\s*:[^;]*(?:monospace|courier|consolas|menlo)|white-space\s*:\s*pre)[^""']*[""']))[^>]*)>(?<html>.*?)</\k<tag>>|<(?<imageTag>img|image)\b(?<imageAttrs>[^>]*)/?>",
             RegexOptions.IgnoreCase | RegexOptions.Singleline);
         var matches = blockRegex.Matches(cleaned);
 
@@ -502,6 +520,7 @@ public sealed class LocalLibraryStore
             var tag = match.Groups["tag"].Value.ToLowerInvariant();
             var attributes = match.Groups["attrs"].Value;
             var rawHtml = match.Groups["html"].Value;
+            var isCodeBlock = IsCodeTextBlock(tag, attributes, rawHtml, codeCssClasses);
             var contentMatches = Regex.Matches(
                 rawHtml,
                 @"<(?<imageTag>img|image)\b(?<imageAttrs>[^>]*)/?>",
@@ -510,10 +529,12 @@ public sealed class LocalLibraryStore
 
             foreach (Match imageMatch in contentMatches)
             {
-                var textBeforeImage = HtmlToPlainText(rawHtml[cursor..imageMatch.Index]);
-                if (!string.IsNullOrWhiteSpace(textBeforeImage))
+                var textBeforeImage = isCodeBlock
+                    ? HtmlToCodeText(rawHtml[cursor..imageMatch.Index], tag == "pre")
+                    : HtmlToPlainText(rawHtml[cursor..imageMatch.Index]);
+                if (isCodeBlock || !string.IsNullOrWhiteSpace(textBeforeImage))
                 {
-                    yield return CreateTextBlock(tag, attributes, textBeforeImage);
+                    yield return CreateTextBlock(tag, attributes, textBeforeImage, isCodeBlock);
                 }
 
                 var imageBlock = CreateImageBlock(
@@ -529,38 +550,201 @@ public sealed class LocalLibraryStore
                 cursor = imageMatch.Index + imageMatch.Length;
             }
 
-            var remainingText = HtmlToPlainText(rawHtml[cursor..]);
-            if (!string.IsNullOrWhiteSpace(remainingText))
+            var remainingText = isCodeBlock
+                ? HtmlToCodeText(rawHtml[cursor..], tag == "pre")
+                : HtmlToPlainText(rawHtml[cursor..]);
+            if (isCodeBlock || !string.IsNullOrWhiteSpace(remainingText))
             {
-                yield return CreateTextBlock(tag, attributes, remainingText);
+                yield return CreateTextBlock(tag, attributes, remainingText, isCodeBlock);
             }
         }
     }
 
-    private static ReaderBlock CreateTextBlock(string tag, string attributes, string text)
+    private static ReaderBlock CreateTextBlock(string tag, string attributes, string text, bool isCode)
     {
-        var isCaption = tag == "figcaption"
+        var isCodeCaption = attributes.Contains("listing_nazv", StringComparison.OrdinalIgnoreCase)
+            || Regex.IsMatch(attributes, @"(?:code|listing)[-_ ]?caption", RegexOptions.IgnoreCase);
+        var isCaption = !isCodeCaption && (tag == "figcaption"
             || attributes.Contains("pic-nazv", StringComparison.OrdinalIgnoreCase)
-            || attributes.Contains("caption", StringComparison.OrdinalIgnoreCase);
-
+            || attributes.Contains("caption", StringComparison.OrdinalIgnoreCase));
         return new ReaderBlock
         {
             Text = text,
-            Kind = isCaption
-                ? ReaderBlockKind.ImageCaption
-                : tag switch
-                {
-                    "h1" => ReaderBlockKind.Title,
-                    "h2" or "h3" => ReaderBlockKind.Subtitle,
-                    "blockquote" => ReaderBlockKind.Quote,
-                    "li" => ReaderBlockKind.ListItem,
-                    _ => ReaderBlockKind.Paragraph
-                },
+            Kind = isCodeCaption
+                ? ReaderBlockKind.CodeCaption
+                : isCaption
+                    ? ReaderBlockKind.ImageCaption
+                    : isCode
+                        ? ReaderBlockKind.Code
+                        : tag switch
+                        {
+                            "h1" => ReaderBlockKind.Title,
+                            "h2" or "h3" => ReaderBlockKind.Subtitle,
+                            "blockquote" => ReaderBlockKind.Quote,
+                            "li" => ReaderBlockKind.ListItem,
+                            _ => ReaderBlockKind.Paragraph
+                        },
             Centered = isCaption
                 || tag.StartsWith('h')
                 || attributes.Contains("text-align:center", StringComparison.OrdinalIgnoreCase)
                 || attributes.Contains("text-align: center", StringComparison.OrdinalIgnoreCase)
         };
+    }
+
+    private static bool IsCodeTextBlock(
+        string tag,
+        string attributes,
+        string rawHtml,
+        IReadOnlySet<string> codeCssClasses)
+    {
+        if (tag is "pre" or "code" or "tt" or "programlisting" or "screen")
+        {
+            return true;
+        }
+
+        if (Regex.IsMatch(
+                attributes,
+                @"(?:font-family\s*:[^;]*(?:monospace|courier|consolas|menlo)|white-space\s*:\s*pre)",
+                RegexOptions.IgnoreCase))
+        {
+            return true;
+        }
+
+        var classNames = (ReadHtmlAttribute(attributes, "class") ?? string.Empty)
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (classNames.Any(className => codeCssClasses.Contains(className)
+            || IsKnownCodeClass(className)))
+        {
+            return true;
+        }
+
+        return Regex.IsMatch(
+            rawHtml,
+            @"^\s*<(?:code|tt)\b[^>]*>.*?</(?:code|tt)>\s*$",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline);
+    }
+
+    private static bool IsKnownCodeClass(string className)
+    {
+        if (className.Contains("caption", StringComparison.OrdinalIgnoreCase)
+            || className.Contains("nazv", StringComparison.OrdinalIgnoreCase)
+            || className.Contains("title", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return Regex.IsMatch(
+            className,
+            @"^(?:listing[-_]body.*|list[-_]?(?:first|last|one)|code(?:[-_]?.*)?|source[-_]?code|program(?:[-_]?(?:listing|code))?|verbatim|terminal|console|shell|screen|monospace)$",
+            RegexOptions.IgnoreCase);
+    }
+
+    private static HashSet<string> FindCodeCssClasses(ZipArchive archive)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in archive.Entries.Where(entry =>
+            entry.FullName.EndsWith(".css", StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                using var stream = entry.Open();
+                using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                var css = Regex.Replace(reader.ReadToEnd(), @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
+                foreach (Match rule in Regex.Matches(css, @"(?<selectors>[^{}]+)\{(?<declarations>[^{}]*)\}", RegexOptions.Singleline))
+                {
+                    var declarations = rule.Groups["declarations"].Value;
+                    if (!Regex.IsMatch(
+                            declarations,
+                            @"(?:font-family\s*:[^;]*(?:monospace|courier|consolas|menlo)|white-space\s*:\s*pre)",
+                            RegexOptions.IgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    foreach (Match classMatch in Regex.Matches(rule.Groups["selectors"].Value, @"\.(?<class>[a-zA-Z_][\w-]*)"))
+                    {
+                        result.Add(classMatch.Groups["class"].Value);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return result;
+    }
+
+    private static IEnumerable<ReaderBlock> CoalesceCodeBlocks(IEnumerable<ReaderBlock> blocks)
+    {
+        ReaderBlock? codeBlock = null;
+        foreach (var block in blocks)
+        {
+            if (block.Kind == ReaderBlockKind.Code)
+            {
+                codeBlock ??= new ReaderBlock { Kind = ReaderBlockKind.Code };
+                codeBlock.Text = codeBlock.Text.Length == 0
+                    ? block.Text
+                    : $"{codeBlock.Text}\n{block.Text}";
+                continue;
+            }
+
+            if (codeBlock is not null)
+            {
+                yield return codeBlock;
+                codeBlock = null;
+            }
+
+            yield return block;
+        }
+
+        if (codeBlock is not null)
+        {
+            yield return codeBlock;
+        }
+    }
+
+    private static string HtmlToCodeText(string html, bool trimCommonIndent)
+    {
+        if (string.IsNullOrEmpty(html))
+        {
+            return string.Empty;
+        }
+
+        var text = Regex.Replace(html, @"<\s*(script|style)[^>]*>.*?<\s*/\s*\1\s*>", string.Empty, RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        text = Regex.Replace(text, @"<(br|hr)\s*/?>", "\n", RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, @"</(p|div)>", "\n", RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, @"<[^>]+>", string.Empty);
+        text = WebUtility.HtmlDecode(text).Replace('\u00A0', ' ');
+        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n')
+            .Split('\n')
+            .Select(line => line.TrimEnd())
+            .ToList();
+
+        while (lines.Count > 0 && string.IsNullOrWhiteSpace(lines[0]))
+        {
+            lines.RemoveAt(0);
+        }
+
+        while (lines.Count > 0 && string.IsNullOrWhiteSpace(lines[^1]))
+        {
+            lines.RemoveAt(lines.Count - 1);
+        }
+
+        if (trimCommonIndent && lines.Count > 1)
+        {
+            var commonIndent = lines
+                .Where(line => !string.IsNullOrWhiteSpace(line))
+                .Select(line => line.TakeWhile(char.IsWhiteSpace).Count())
+                .DefaultIfEmpty(0)
+                .Min();
+            if (commonIndent > 0)
+            {
+                lines = lines.Select(line => line.Length >= commonIndent ? line[commonIndent..] : string.Empty).ToList();
+            }
+        }
+
+        return string.Join('\n', lines);
     }
 
     private static ReaderBlock? CreateImageBlock(

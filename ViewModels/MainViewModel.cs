@@ -800,15 +800,25 @@ public sealed class MainViewModel : ObservableObject
             {
                 var block = paginationBlocks[blockIndex];
                 var blockWeight = EstimateBlockWeight(block, pageBudget);
-                var hasAttachedCaption = block.Kind == ReaderBlockKind.Image
+                var hasAttachedCaption = (block.Kind == ReaderBlockKind.Image
                     && blockIndex + 1 < paginationBlocks.Count
-                    && paginationBlocks[blockIndex + 1].Kind == ReaderBlockKind.ImageCaption;
+                    && paginationBlocks[blockIndex + 1].Kind == ReaderBlockKind.ImageCaption)
+                    || (block.Kind == ReaderBlockKind.CodeCaption
+                        && blockIndex + 1 < paginationBlocks.Count
+                        && paginationBlocks[blockIndex + 1].Kind == ReaderBlockKind.Code);
                 if (hasAttachedCaption)
                 {
                     blockWeight += EstimateBlockWeight(paginationBlocks[blockIndex + 1], pageBudget);
                 }
 
-                if (currentBlocks.Count > 0 && currentWeight + blockWeight > pageBudget)
+                var isCodeContent = block.Kind == ReaderBlockKind.Code
+                    || (block.Kind == ReaderBlockKind.CodeCaption && hasAttachedCaption);
+                var isCodeContinuation = block.Kind == ReaderBlockKind.Code
+                    && blockIndex > 0
+                    && paginationBlocks[blockIndex - 1].Kind == ReaderBlockKind.Code;
+                var effectivePageBudget = isCodeContent ? pageBudget * 0.78 : pageBudget;
+                if (currentBlocks.Count > 0
+                    && (isCodeContinuation || currentWeight + blockWeight > effectivePageBudget))
                 {
                     pages.Add(new ReaderPageContent(chapterIndex, chapterTitle, currentBlocks));
                     currentBlocks = [];
@@ -833,11 +843,27 @@ public sealed class MainViewModel : ObservableObject
         return pages;
     }
 
-    private static IEnumerable<ReaderBlock> SplitBlockForPagination(ReaderBlock block, int pageBudget)
+    private IEnumerable<ReaderBlock> SplitBlockForPagination(ReaderBlock block, int pageBudget)
     {
         if (block.Kind == ReaderBlockKind.Image)
         {
             yield return CloneBlock(block, string.Empty);
+            yield break;
+        }
+
+        if (block.Kind == ReaderBlockKind.Code)
+        {
+            var lines = block.Text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            var codeFontSize = Math.Max(13, ReaderFontSize - 3);
+            var codeLineHeight = codeFontSize * 1.5;
+            var maxLines = Math.Max(5, (int)((Math.Max(320, _readerViewportHeight) * 0.58 - 54) / codeLineHeight));
+            for (var lineIndex = 0; lineIndex < lines.Length; lineIndex += maxLines)
+            {
+                yield return CloneBlock(
+                    block,
+                    string.Join('\n', lines.Skip(lineIndex).Take(maxLines)));
+            }
+
             yield break;
         }
 
@@ -895,6 +921,15 @@ public sealed class MainViewModel : ObservableObject
             return (int)Math.Round(pageBudget * pageFraction);
         }
 
+        if (block.Kind == ReaderBlockKind.Code)
+        {
+            var lineCount = Math.Max(1, block.Text.Count(ch => ch == '\n') + 1);
+            var codeFontSize = Math.Max(13, ReaderFontSize - 3);
+            var renderedHeight = 54 + lineCount * codeFontSize * 1.5;
+            var pageFraction = Math.Clamp(renderedHeight / Math.Max(320, _readerViewportHeight), 0.2, 0.78);
+            return (int)Math.Round(pageBudget * pageFraction);
+        }
+
         var textWeight = Math.Max(20, block.Text.Length);
         return block.Kind switch
         {
@@ -904,6 +939,7 @@ public sealed class MainViewModel : ObservableObject
             ReaderBlockKind.ListItem => textWeight + 58,
             ReaderBlockKind.Separator => 260,
             ReaderBlockKind.ImageCaption => textWeight + 68,
+            ReaderBlockKind.CodeCaption => textWeight + 76,
             _ => textWeight + 42
         };
     }
