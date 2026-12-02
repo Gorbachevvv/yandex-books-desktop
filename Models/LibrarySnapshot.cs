@@ -12,6 +12,9 @@ public sealed class AppSettings
     public string AppTheme { get; set; } = "System";
     public double ReaderFontSize { get; set; } = 21;
     public string ReaderTheme { get; set; } = "Warm";
+    public string ReaderFontFamily { get; set; } = "Georgia";
+    public double ReaderLineSpacing { get; set; } = 1.62;
+    public string ReaderMargins { get; set; } = "Normal";
     public DateTimeOffset? LastSyncAt { get; set; }
     public string LastSelectedBookId { get; set; } = string.Empty;
 }

@@ -41,6 +41,10 @@ public sealed class MainViewModel : ObservableObject
     private double _readerFontSize = 21;
     private double _readerProgress;
     private string _readerTheme = "Warm";
+    private string _readerFontFamily = "Georgia";
+    private double _readerLineSpacing = 1.62;
+    private string _readerMargins = "Normal";
+    private string _readerSearchSummary = string.Empty;
     private bool _hasToken;
 
     public MainViewModel()
@@ -175,7 +179,7 @@ public sealed class MainViewModel : ObservableObject
     public bool CanGoToNextReaderPage => _paginator is not null
         && (_readerChapterIndex < _paginator.ChapterCount - 1 || ReaderPageIndex < ReaderPageCount - 1);
 
-    public double ReaderLineHeight => ReaderFontSize * 1.62;
+    public double ReaderLineHeight => ReaderFontSize * ReaderLineSpacing;
 
     public string ReaderTitle
     {
@@ -289,6 +293,9 @@ public sealed class MainViewModel : ObservableObject
             AppTheme = _snapshot.Settings.AppTheme;
             ReaderFontSize = _snapshot.Settings.ReaderFontSize;
             ReaderTheme = _snapshot.Settings.ReaderTheme;
+            ReaderFontFamily = _snapshot.Settings.ReaderFontFamily;
+            ReaderLineSpacing = _snapshot.Settings.ReaderLineSpacing;
+            ReaderMargins = _snapshot.Settings.ReaderMargins;
 
             var token = _tokenStore.LoadToken();
             _api.SetToken(token);
@@ -517,8 +524,274 @@ public sealed class MainViewModel : ObservableObject
         _chapterPages.Clear();
         _readerPosition = RestoreReaderPosition(local);
         ShowReaderPosition(persist: false);
+        ReaderSearchResults.Clear();
+        ReaderSearchSummary = string.Empty;
+        RebuildReaderBookmarks();
 
         await SaveSnapshotAsync(cancellationToken);
+    }
+
+    private static readonly string[] FontFamilies = ["Georgia", "Cambria", "Times New Roman", "Segoe UI", "Verdana"];
+
+    public IReadOnlyList<string> ReaderFontFamilies => FontFamilies;
+
+    public IReadOnlyList<string> ReaderMarginOptions { get; } = ["Узкие", "Обычные", "Широкие"];
+
+    public string ReaderFontFamily
+    {
+        get => _readerFontFamily;
+        set
+        {
+            var normalized = FontFamilies.Contains(value) ? value : "Georgia";
+            if (SetProperty(ref _readerFontFamily, normalized))
+            {
+                _snapshot.Settings.ReaderFontFamily = normalized;
+                InvalidateReaderLayout();
+                _ = SaveSnapshotAsync();
+            }
+        }
+    }
+
+    public double ReaderLineSpacing
+    {
+        get => _readerLineSpacing;
+        set
+        {
+            if (SetProperty(ref _readerLineSpacing, Math.Round(Math.Clamp(value, 1.2, 2.2), 2)))
+            {
+                _snapshot.Settings.ReaderLineSpacing = _readerLineSpacing;
+                OnPropertyChanged(nameof(ReaderLineHeight));
+                InvalidateReaderLayout();
+                _ = SaveSnapshotAsync();
+            }
+        }
+    }
+
+    // Stored as Narrow/Normal/Wide, shown in Russian.
+    public string ReaderMargins
+    {
+        get => _readerMargins;
+        set
+        {
+            var normalized = value switch
+            {
+                "Узкие" or "Narrow" => "Narrow",
+                "Широкие" or "Wide" => "Wide",
+                _ => "Normal"
+            };
+            if (SetProperty(ref _readerMargins, normalized))
+            {
+                _snapshot.Settings.ReaderMargins = normalized;
+                OnPropertyChanged(nameof(ReaderMarginsLabel));
+                OnPropertyChanged(nameof(ReaderHorizontalPadding));
+                _ = SaveSnapshotAsync();
+            }
+        }
+    }
+
+    public string ReaderMarginsLabel
+    {
+        get => ReaderMargins switch
+        {
+            "Narrow" => "Узкие",
+            "Wide" => "Широкие",
+            _ => "Обычные"
+        };
+        set => ReaderMargins = value;
+    }
+
+    public double ReaderHorizontalPadding => ReaderMargins switch
+    {
+        "Narrow" => 24,
+        "Wide" => 110,
+        _ => 56
+    };
+
+    public ObservableCollection<ReaderJumpItem> ReaderBookmarks { get; } = [];
+
+    public ObservableCollection<ReaderJumpItem> ReaderSearchResults { get; } = [];
+
+    public bool IsCurrentPageBookmarked => FindCurrentPageBookmark() is not null;
+
+    public string ReaderSearchSummary
+    {
+        get => _readerSearchSummary;
+        private set => SetProperty(ref _readerSearchSummary, value);
+    }
+
+    // Plain text of the page on the left, for reading aloud.
+    public string ReaderCurrentPageText => ReaderText;
+
+    public void ShowStatus(string text)
+    {
+        StatusText = text;
+    }
+
+    public async Task ToggleBookmarkAsync(CancellationToken cancellationToken = default)
+    {
+        if (SelectedBook is null || _paginator is null || !CanLayoutReader)
+        {
+            return;
+        }
+
+        var existing = FindCurrentPageBookmark();
+        if (existing is not null)
+        {
+            SelectedBook.Bookmarks.Remove(existing);
+        }
+        else
+        {
+            var start = GetChapterPages(_readerChapterIndex)[ReaderPageIndex].Start;
+            var snippet = string.Join(' ', ReaderPageBlocks.Select(b => b.Text).Where(t => !string.IsNullOrWhiteSpace(t)));
+            SelectedBook.Bookmarks.Add(new ReaderBookmark
+            {
+                ChapterIndex = start.Chapter,
+                BlockIndex = start.Block,
+                CharOffset = start.Offset,
+                ChapterTitle = ReaderCurrentChapterTitle,
+                Snippet = Shorten(snippet, 140),
+                Progress = _paginator.ProgressOf(start)
+            });
+        }
+
+        RebuildReaderBookmarks();
+        await SaveSnapshotAsync(cancellationToken);
+    }
+
+    public async Task RemoveBookmarkAsync(ReaderJumpItem item, CancellationToken cancellationToken = default)
+    {
+        if (SelectedBook is null || item.Bookmark is null)
+        {
+            return;
+        }
+
+        SelectedBook.Bookmarks.Remove(item.Bookmark);
+        RebuildReaderBookmarks();
+        await SaveSnapshotAsync(cancellationToken);
+    }
+
+    public void SearchInBook(string query)
+    {
+        ReaderSearchResults.Clear();
+        query = query.Trim();
+        if (_paginator is null || query.Length < 2)
+        {
+            ReaderSearchSummary = query.Length == 0 ? string.Empty : "Введите хотя бы два символа";
+            return;
+        }
+
+        const int limit = 300;
+        var total = 0;
+        for (var chapter = 0; chapter < _paginator.ChapterCount; chapter++)
+        {
+            var blocks = _paginator.GetChapterBlocks(chapter);
+            var chapterTitle = GetChapterTitle(_paginator.Document.Chapters[chapter], chapter);
+            for (var block = 0; block < blocks.Count; block++)
+            {
+                var text = blocks[block].Text;
+                var index = text.IndexOf(query, StringComparison.CurrentCultureIgnoreCase);
+                while (index >= 0)
+                {
+                    total++;
+                    if (ReaderSearchResults.Count < limit)
+                    {
+                        var position = new ReaderPosition(chapter, block, index);
+                        ReaderSearchResults.Add(new ReaderJumpItem
+                        {
+                            ChapterIndex = chapter,
+                            BlockIndex = block,
+                            CharOffset = index,
+                            Title = Snippet(text, index, query.Length),
+                            Details = chapterTitle,
+                            Trailing = $"{_paginator.ProgressOf(position):0}%"
+                        });
+                    }
+
+                    index = text.IndexOf(query, index + query.Length, StringComparison.CurrentCultureIgnoreCase);
+                }
+            }
+        }
+
+        ReaderSearchSummary = total switch
+        {
+            0 => "Ничего не найдено",
+            > limit => $"Найдено {total}, показаны первые {limit}",
+            _ => $"Найдено: {total}"
+        };
+    }
+
+    public async Task GoToReaderPositionAsync(int chapter, int block, int offset, CancellationToken cancellationToken = default)
+    {
+        if (SelectedBook is null || _paginator is null)
+        {
+            return;
+        }
+
+        _readerPosition = new ReaderPosition(chapter, block, offset);
+        ShowReaderPosition(persist: true);
+        await SaveSnapshotAsync(cancellationToken);
+    }
+
+    private ReaderBookmark? FindCurrentPageBookmark()
+    {
+        if (SelectedBook is null || _paginator is null || !CanLayoutReader || _chapterPages.Count == 0)
+        {
+            return null;
+        }
+
+        var pages = GetChapterPages(_readerChapterIndex);
+        if (ReaderPageIndex >= pages.Count)
+        {
+            return null;
+        }
+
+        var start = pages[ReaderPageIndex].Start;
+        var end = ReaderPageIndex + 1 < pages.Count
+            ? pages[ReaderPageIndex + 1].Start
+            : new ReaderPosition(_readerChapterIndex + 1, 0, 0);
+        return SelectedBook.Bookmarks.FirstOrDefault(bookmark =>
+        {
+            var position = new ReaderPosition(bookmark.ChapterIndex, bookmark.BlockIndex, bookmark.CharOffset);
+            return position >= start && position < end;
+        });
+    }
+
+    private void RebuildReaderBookmarks()
+    {
+        ReaderBookmarks.Clear();
+        if (SelectedBook is not null)
+        {
+            foreach (var bookmark in SelectedBook.Bookmarks
+                .OrderBy(b => new ReaderPosition(b.ChapterIndex, b.BlockIndex, b.CharOffset)))
+            {
+                ReaderBookmarks.Add(new ReaderJumpItem
+                {
+                    ChapterIndex = bookmark.ChapterIndex,
+                    BlockIndex = bookmark.BlockIndex,
+                    CharOffset = bookmark.CharOffset,
+                    Title = bookmark.Snippet,
+                    Details = $"{bookmark.ChapterTitle} · {bookmark.CreatedAt.LocalDateTime:d MMM, HH:mm}",
+                    Trailing = $"{bookmark.Progress:0}%",
+                    Bookmark = bookmark
+                });
+            }
+        }
+
+        OnPropertyChanged(nameof(IsCurrentPageBookmarked));
+    }
+
+    private static string Snippet(string text, int index, int length)
+    {
+        var start = Math.Max(0, index - 50);
+        var end = Math.Min(text.Length, index + length + 70);
+        var snippet = text[start..end].Trim();
+        return (start > 0 ? "…" : string.Empty) + snippet + (end < text.Length ? "…" : string.Empty);
+    }
+
+    private static string Shorten(string text, int max)
+    {
+        text = text.Trim();
+        return text.Length <= max ? text : text[..max].TrimEnd() + "…";
     }
 
     public async Task SetReaderProgressAsync(double progress, CancellationToken cancellationToken = default)
@@ -806,6 +1079,7 @@ public sealed class MainViewModel : ObservableObject
 
         RebuildReaderTocItems();
         RaiseReaderNavigationChanged();
+        OnPropertyChanged(nameof(IsCurrentPageBookmarked));
     }
 
     private ReaderPage? GetFollowingPage(int chapter, int pageIndex)

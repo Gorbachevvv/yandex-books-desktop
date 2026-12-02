@@ -169,6 +169,8 @@ public sealed class BookItem : ObservableObject
     // (e.g. the server was further along), the position is recomputed from progress.
     public double ReaderPositionProgress { get; set; } = -1;
 
+    public List<ReaderBookmark> Bookmarks { get; set; } = [];
+
     public string State
     {
         get => _state;
@@ -318,6 +320,7 @@ public sealed class BookItem : ObservableObject
             ReaderBlockIndex = ReaderBlockIndex,
             ReaderCharOffset = ReaderCharOffset,
             ReaderPositionProgress = ReaderPositionProgress,
+            Bookmarks = Bookmarks.ToList(),
             State = State,
             LocalUpdatedAt = LocalUpdatedAt,
             RemoteUpdatedAt = RemoteUpdatedAt,

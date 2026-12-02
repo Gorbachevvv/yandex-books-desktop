@@ -42,6 +42,9 @@ public sealed partial class MainWindow : Window, IReaderBlockMeasurer
     private bool _syncingThemeControls;
     private double _readerPageWidth = 600;
     private double _readerPageHeight = 600;
+    private ReadAloudService? _readAloud;
+    private bool _readingAloud;
+    private FontFamily? _readerFont;
 
     public MainWindow()
     {
@@ -50,6 +53,7 @@ public sealed partial class MainWindow : Window, IReaderBlockMeasurer
         WindowRoot.ActualThemeChanged += WindowRoot_ActualThemeChanged;
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
         _viewModel.SetReaderMeasurer(this);
+        ReaderTypographyPanel.DataContext = _viewModel;
         Closed += MainWindow_Closed;
         ConfigureWindow();
         RootNav.SelectedItem = RootNav.MenuItems[0];
@@ -64,6 +68,7 @@ public sealed partial class MainWindow : Window, IReaderBlockMeasurer
 
         _loaded = true;
         await _viewModel.InitializeAsync();
+        ApplyReaderMargins();
         ApplyAppTheme(_viewModel.AppTheme);
         SyncThemeControls();
         SyncReaderProgressSlider();
@@ -74,6 +79,7 @@ public sealed partial class MainWindow : Window, IReaderBlockMeasurer
     {
         _syncTimer?.Stop();
         _progressSaveDelay?.Cancel();
+        _readAloud?.Dispose();
         WindowRoot.ActualThemeChanged -= WindowRoot_ActualThemeChanged;
         _viewModel.PropertyChanged -= ViewModel_PropertyChanged;
         RestoreWindowSubclass();
@@ -92,6 +98,19 @@ public sealed partial class MainWindow : Window, IReaderBlockMeasurer
             case nameof(MainViewModel.ReaderBackground):
                 RenderReaderPages();
                 ReaderThemeToggle.IsOn = _viewModel.ReaderTheme == "Night";
+                break;
+
+            case nameof(MainViewModel.ReaderFontFamily):
+                _readerFont = null;
+                RenderReaderPages();
+                break;
+
+            case nameof(MainViewModel.ReaderHorizontalPadding):
+                ApplyReaderMargins();
+                break;
+
+            case nameof(MainViewModel.IsCurrentPageBookmarked):
+                UpdateBookmarkIcon();
                 break;
 
             case nameof(MainViewModel.ReaderProgress):
@@ -488,6 +507,35 @@ public sealed partial class MainWindow : Window, IReaderBlockMeasurer
             return;
         }
 
+        if (ReaderTocOverlay.Visibility == Visibility.Visible)
+        {
+            if (e.Key == VirtualKey.Escape)
+            {
+                e.Handled = true;
+                ReaderTocOverlay.Visibility = Visibility.Collapsed;
+                WindowRoot.Focus(FocusState.Programmatic);
+            }
+
+            return;
+        }
+
+        var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (ctrl && e.Key == VirtualKey.D)
+        {
+            e.Handled = true;
+            await _viewModel.ToggleBookmarkAsync();
+            return;
+        }
+
+        if (ctrl && e.Key == VirtualKey.F)
+        {
+            e.Handled = true;
+            ReaderTocOverlay.Visibility = Visibility.Visible;
+            ReaderSideTabs.SelectedItem = ReaderSearchTab;
+            return;
+        }
+
         switch (e.Key)
         {
             case VirtualKey.Right:
@@ -619,8 +667,11 @@ public sealed partial class MainWindow : Window, IReaderBlockMeasurer
             spread ? _viewModel.ReaderNextPageBlocks : Array.Empty<ReaderBlock>());
     }
 
+    private FontFamily ReaderFont => _readerFont ??= new FontFamily(_viewModel.ReaderFontFamily);
+
     private void RenderBlocks(RichTextBlock target, IReadOnlyList<ReaderBlock> blocks)
     {
+        target.FontFamily = ReaderFont;
         target.Blocks.Clear();
         if (blocks.Count == 0)
         {
@@ -646,6 +697,7 @@ public sealed partial class MainWindow : Window, IReaderBlockMeasurer
         var measure = ReaderMeasureText;
         // No explicit Width: with one set, text wraps differently from the page itself.
         measure.FontSize = _viewModel.ReaderFontSize;
+        measure.FontFamily = ReaderFont;
         measure.LineHeight = _viewModel.ReaderLineHeight;
         // A lone paragraph's DesiredSize drops its trailing margin, but on a page that
         // margin is real. Measure the block followed by a stopper line and subtract it.
@@ -664,7 +716,7 @@ public sealed partial class MainWindow : Window, IReaderBlockMeasurer
 
     private double MeasureStopper(RichTextBlock measure)
     {
-        var key = (_readerPageWidth, _viewModel.ReaderFontSize);
+        var key = (_readerPageWidth, _viewModel.ReaderFontSize * 1000 + _viewModel.ReaderLineSpacing + _viewModel.ReaderFontFamily.GetHashCode() % 997);
         if (_stopperKey != key || _stopperHeight <= 0)
         {
             measure.Blocks.Clear();
@@ -979,6 +1031,141 @@ public sealed partial class MainWindow : Window, IReaderBlockMeasurer
             UpdateReaderViewport();
             WindowRoot.Focus(FocusState.Programmatic);
         }
+    }
+
+    private void ReaderSideTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        var selected = sender.SelectedItem;
+        ReaderTocList.Visibility = selected == ReaderTocTab ? Visibility.Visible : Visibility.Collapsed;
+        ReaderBookmarksPanel.Visibility = selected == ReaderBookmarksTab ? Visibility.Visible : Visibility.Collapsed;
+        ReaderSearchPanel.Visibility = selected == ReaderSearchTab ? Visibility.Visible : Visibility.Collapsed;
+        if (selected == ReaderSearchTab)
+        {
+            ReaderSearchBox.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private async void ReaderJumpList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is ReaderJumpItem item)
+        {
+            await _viewModel.GoToReaderPositionAsync(item.ChapterIndex, item.BlockIndex, item.CharOffset);
+            ReaderTocOverlay.Visibility = Visibility.Collapsed;
+            WindowRoot.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private async void RemoveBookmark_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is ReaderJumpItem item)
+        {
+            await _viewModel.RemoveBookmarkAsync(item);
+        }
+    }
+
+    private void ReaderSearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            e.Handled = true;
+            _viewModel.SearchInBook(ReaderSearchBox.Text);
+        }
+    }
+
+    private CancellationTokenSource? _searchDelay;
+
+    private async void ReaderSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        _searchDelay?.Cancel();
+        _searchDelay = new CancellationTokenSource();
+        try
+        {
+            await Task.Delay(350, _searchDelay.Token);
+            _viewModel.SearchInBook(ReaderSearchBox.Text);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async void ToggleBookmark_Click(object sender, RoutedEventArgs e)
+    {
+        await _viewModel.ToggleBookmarkAsync();
+        WindowRoot.Focus(FocusState.Programmatic);
+    }
+
+    private void UpdateBookmarkIcon()
+    {
+        ReaderBookmarkIcon.Glyph = _viewModel.IsCurrentPageBookmarked ? "" : "";
+    }
+
+    private void ApplyReaderMargins()
+    {
+        var padding = ReaderSpreadGrid.Padding;
+        var horizontal = _viewModel.ReaderHorizontalPadding;
+        ReaderSpreadGrid.Padding = new Thickness(horizontal, padding.Top, horizontal, padding.Bottom);
+    }
+
+    private void ReaderPagesGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateReaderViewport();
+    }
+
+    private ReadAloudService ReadAloud
+    {
+        get
+        {
+            if (_readAloud is null)
+            {
+                _readAloud = new ReadAloudService();
+                _readAloud.ChunkFinished += (_, _) => DispatcherQueue.TryEnqueue(async () => await ContinueReadingAloudAsync());
+            }
+
+            return _readAloud;
+        }
+    }
+
+    private async void ReadAloud_Click(object sender, RoutedEventArgs e)
+    {
+        if (_readingAloud)
+        {
+            StopReadingAloud();
+            return;
+        }
+
+        _readingAloud = true;
+        ReadAloudIcon.Glyph = "";
+        if (!ReadAloud.HasRussianVoice)
+        {
+            _viewModel.ShowStatus("Русский голос не установлен: Параметры Windows → Время и язык → Речь.");
+        }
+
+        await ReadAloud.SpeakAsync(_viewModel.ReaderCurrentPageText);
+        WindowRoot.Focus(FocusState.Programmatic);
+    }
+
+    private async Task ContinueReadingAloudAsync()
+    {
+        if (!_readingAloud)
+        {
+            return;
+        }
+
+        if (!_viewModel.CanGoToNextReaderPage || ReaderPage.Visibility != Visibility.Visible)
+        {
+            StopReadingAloud();
+            return;
+        }
+
+        await _viewModel.GoToNextReaderPageAsync(1);
+        await ReadAloud.SpeakAsync(_viewModel.ReaderCurrentPageText);
+    }
+
+    private void StopReadingAloud()
+    {
+        _readingAloud = false;
+        _readAloud?.Stop();
+        ReadAloudIcon.Glyph = "";
     }
 
     private void ReaderThemeToggle_Toggled(object sender, RoutedEventArgs e)
