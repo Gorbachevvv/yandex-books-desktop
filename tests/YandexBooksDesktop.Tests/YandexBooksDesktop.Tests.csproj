@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>YandexBooksDesktop.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <!--
+    The app is a WinUI exe and can't be referenced from a plain test project,
+    so the UI-free sources are compiled in directly.
+  -->
+  <ItemGroup>
+    <Compile Include="..\..\Models\*.cs" Link="App\Models\%(Filename)%(Extension)" />
+    <Compile Include="..\..\Infrastructure\ObservableObject.cs" Link="App\Infrastructure\ObservableObject.cs" />
+    <Compile Include="..\..\Services\LocalLibraryStore.cs" Link="App\Services\LocalLibraryStore.cs" />
+    <Compile Include="..\..\Services\LibrarySyncService.cs" Link="App\Services\LibrarySyncService.cs" />
+    <Compile Include="..\..\Services\YandexBooksApiClient.cs" Link="App\Services\YandexBooksApiClient.cs" />
+    <Compile Include="..\..\Services\ReaderPaginator.cs" Link="App\Services\ReaderPaginator.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+</Project>

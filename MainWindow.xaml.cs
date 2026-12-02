@@ -15,11 +15,12 @@ using Windows.Storage.Pickers;
 using Windows.System;
 using WinRT.Interop;
 using YandexBooksDesktop.Models;
+using YandexBooksDesktop.Services;
 using YandexBooksDesktop.ViewModels;
 
 namespace YandexBooksDesktop;
 
-public sealed partial class MainWindow : Window
+public sealed partial class MainWindow : Window, IReaderBlockMeasurer
 {
     private const int DefaultWindowWidth = 1320;
     private const int DefaultWindowHeight = 860;
@@ -39,6 +40,8 @@ public sealed partial class MainWindow : Window
     private bool _readerChromeHidden;
     private bool _updatingReaderProgressSlider;
     private bool _syncingThemeControls;
+    private double _readerPageWidth = 600;
+    private double _readerPageHeight = 600;
 
     public MainWindow()
     {
@@ -46,6 +49,7 @@ public sealed partial class MainWindow : Window
         WindowRoot.DataContext = _viewModel;
         WindowRoot.ActualThemeChanged += WindowRoot_ActualThemeChanged;
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
+        _viewModel.SetReaderMeasurer(this);
         Closed += MainWindow_Closed;
         ConfigureWindow();
         RootNav.SelectedItem = RootNav.MenuItems[0];
@@ -454,13 +458,13 @@ public sealed partial class MainWindow : Window
 
     private async void PreviousPage_Click(object sender, RoutedEventArgs e)
     {
-        await _viewModel.GoToReaderPageAsync(_viewModel.ReaderPageIndex - ReaderPageStep);
+        await _viewModel.GoToPreviousReaderPageAsync(ReaderPageStep);
         WindowRoot.Focus(FocusState.Programmatic);
     }
 
     private async void NextPage_Click(object sender, RoutedEventArgs e)
     {
-        await _viewModel.GoToReaderPageAsync(_viewModel.ReaderPageIndex + ReaderPageStep);
+        await _viewModel.GoToNextReaderPageAsync(ReaderPageStep);
         WindowRoot.Focus(FocusState.Programmatic);
     }
 
@@ -490,13 +494,13 @@ public sealed partial class MainWindow : Window
             case VirtualKey.PageDown:
             case VirtualKey.Space:
                 e.Handled = true;
-                await _viewModel.GoToReaderPageAsync(_viewModel.ReaderPageIndex + ReaderPageStep);
+                await _viewModel.GoToNextReaderPageAsync(ReaderPageStep);
                 break;
 
             case VirtualKey.Left:
             case VirtualKey.PageUp:
                 e.Handled = true;
-                await _viewModel.GoToReaderPageAsync(_viewModel.ReaderPageIndex - ReaderPageStep);
+                await _viewModel.GoToPreviousReaderPageAsync(ReaderPageStep);
                 break;
 
             case VirtualKey.F11:
@@ -569,11 +573,15 @@ public sealed partial class MainWindow : Window
             var availableHeight = ReaderPagesGrid.ActualHeight > 0
                 ? ReaderPagesGrid.ActualHeight
                 : Math.Max(320, ReaderSurface.ActualHeight - verticalPadding - 48);
+            // Must match the real column width: pages are measured at this width.
             var pageWidth = IsReaderSpread()
-                ? Math.Max(360, (spreadWidth - 72) / 2)
-                : Math.Max(360, spreadWidth);
+                ? Math.Max(200, (spreadWidth - 72) / 2)
+                : Math.Max(200, spreadWidth);
 
-            _viewModel.UpdateReaderViewport(pageWidth, availableHeight);
+            _readerPageWidth = Math.Floor(pageWidth);
+            _readerPageHeight = Math.Floor(availableHeight);
+            // Per-block heights are rounded; keep some slack so the sum never clips the last line.
+            _viewModel.UpdateReaderViewport(_readerPageWidth, _readerPageHeight - 8);
             RenderReaderPages();
         }
     }
@@ -629,58 +637,105 @@ public sealed partial class MainWindow : Window
 
         foreach (var block in blocks)
         {
-            if (block.Kind == ReaderBlockKind.Image)
-            {
-                var imageParagraph = CreateImageParagraph(target, block);
-                if (imageParagraph is not null)
-                {
-                    target.Blocks.Add(imageParagraph);
-                }
-
-                continue;
-            }
-
-            if (block.Kind == ReaderBlockKind.Code)
-            {
-                target.Blocks.Add(CreateCodeParagraph(target, block));
-                continue;
-            }
-
-            var paragraph = new Paragraph
-            {
-                LineHeight = GetBlockLineHeight(block.Kind),
-                Margin = GetBlockMargin(block.Kind),
-                TextAlignment = block.Centered || block.Kind is ReaderBlockKind.Title or ReaderBlockKind.Subtitle
-                    ? TextAlignment.Center
-                    : TextAlignment.Left,
-                TextIndent = block.Kind == ReaderBlockKind.Paragraph && !block.Centered ? 28 : 0
-            };
-
-            var run = new Run
-            {
-                Text = GetBlockText(block),
-                FontSize = GetBlockFontSize(block.Kind),
-                FontWeight = GetBlockWeight(block.Kind)
-            };
-            if (block.Kind == ReaderBlockKind.ImageCaption)
-            {
-                run.FontStyle = Windows.UI.Text.FontStyle.Italic;
-            }
-
-            paragraph.Inlines.Add(run);
-
-            target.Blocks.Add(paragraph);
+            AppendReaderBlock(target, block);
         }
     }
 
-    private Paragraph CreateCodeParagraph(RichTextBlock target, ReaderBlock block)
+    public double MeasureHeight(ReaderBlock block)
+    {
+        var measure = ReaderMeasureText;
+        // No explicit Width: with one set, text wraps differently from the page itself.
+        measure.FontSize = _viewModel.ReaderFontSize;
+        measure.LineHeight = _viewModel.ReaderLineHeight;
+        // A lone paragraph's DesiredSize drops its trailing margin, but on a page that
+        // margin is real. Measure the block followed by a stopper line and subtract it.
+        var stopperHeight = MeasureStopper(measure);
+        measure.Blocks.Clear();
+        AppendReaderBlock(measure, block);
+        measure.Blocks.Add(CreateStopperParagraph());
+        measure.Measure(new Windows.Foundation.Size(_readerPageWidth, double.PositiveInfinity));
+        var height = measure.DesiredSize.Height - stopperHeight;
+        measure.Blocks.Clear();
+        return height;
+    }
+
+    private double _stopperHeight;
+    private (double Width, double Font) _stopperKey;
+
+    private double MeasureStopper(RichTextBlock measure)
+    {
+        var key = (_readerPageWidth, _viewModel.ReaderFontSize);
+        if (_stopperKey != key || _stopperHeight <= 0)
+        {
+            measure.Blocks.Clear();
+            measure.Blocks.Add(CreateStopperParagraph());
+            measure.Measure(new Windows.Foundation.Size(_readerPageWidth, double.PositiveInfinity));
+            _stopperHeight = measure.DesiredSize.Height;
+            _stopperKey = key;
+        }
+
+        return _stopperHeight;
+    }
+
+    private static Paragraph CreateStopperParagraph()
+    {
+        var paragraph = new Paragraph { Margin = new Thickness(0) };
+        paragraph.Inlines.Add(new Run { Text = "." });
+        return paragraph;
+    }
+
+    private void AppendReaderBlock(RichTextBlock target, ReaderBlock block)
+    {
+        if (block.Kind == ReaderBlockKind.Image)
+        {
+            var imageParagraph = CreateImageParagraph(block);
+            if (imageParagraph is not null)
+            {
+                target.Blocks.Add(imageParagraph);
+            }
+
+            return;
+        }
+
+        if (block.Kind == ReaderBlockKind.Code)
+        {
+            target.Blocks.Add(CreateCodeParagraph(block));
+            return;
+        }
+
+        var paragraph = new Paragraph
+        {
+            LineHeight = GetBlockLineHeight(block.Kind),
+            Margin = GetBlockMargin(block.Kind),
+            TextAlignment = block.Centered || block.Kind is ReaderBlockKind.Title or ReaderBlockKind.Subtitle
+                ? TextAlignment.Center
+                : TextAlignment.Left,
+            TextIndent = block.Kind == ReaderBlockKind.Paragraph && !block.Centered && !block.ContinuesPrevious ? 28 : 0
+        };
+
+        var run = new Run
+        {
+            Text = GetBlockText(block),
+            FontSize = GetBlockFontSize(block.Kind),
+            FontWeight = GetBlockWeight(block.Kind)
+        };
+        if (block.Kind == ReaderBlockKind.ImageCaption)
+        {
+            run.FontStyle = Windows.UI.Text.FontStyle.Italic;
+        }
+
+        paragraph.Inlines.Add(run);
+        target.Blocks.Add(paragraph);
+    }
+
+    private Paragraph CreateCodeParagraph(ReaderBlock block)
     {
         var night = _viewModel.ReaderTheme == "Night";
         var background = CreateBrush(night ? 0xFF1C1E22u : 0xFFF0EADDu);
         var borderBrush = CreateBrush(night ? 0xFF3A3E46u : 0xFFD7CDBDu);
         var foreground = CreateBrush(night ? 0xFFF1F2F4u : 0xFF25282Du);
         var secondary = CreateBrush(night ? 0xFFAEB4BEu : 0xFF6E675Eu);
-        var availableWidth = Math.Max(260, target.ActualWidth - 4);
+        var availableWidth = Math.Max(200, _readerPageWidth - 4);
         var codeFontSize = Math.Max(13, _viewModel.ReaderFontSize - 3);
 
         var layout = new Grid();
@@ -776,15 +831,15 @@ public sealed partial class MainWindow : Window
             (byte)argb));
     }
 
-    private Paragraph? CreateImageParagraph(RichTextBlock target, ReaderBlock block)
+    private Paragraph? CreateImageParagraph(ReaderBlock block)
     {
         if (string.IsNullOrWhiteSpace(block.ImagePath) || !File.Exists(block.ImagePath))
         {
             return null;
         }
 
-        var availableWidth = Math.Max(240, target.ActualWidth - 8);
-        var availableHeight = Math.Max(180, Math.Max(target.ActualHeight, ReaderPagesGrid.ActualHeight) * 0.72);
+        var availableWidth = Math.Max(200, _readerPageWidth - 8);
+        var availableHeight = Math.Max(160, _readerPageHeight * 0.72);
         var width = block.ImageWidth > 0 ? block.ImageWidth : availableWidth;
         var height = block.ImageHeight > 0 ? block.ImageHeight : availableHeight;
         var scale = Math.Min(1, Math.Min(availableWidth / width, availableHeight / height));
@@ -874,7 +929,7 @@ public sealed partial class MainWindow : Window
 
     private static string GetBlockText(ReaderBlock block)
     {
-        if (block.Kind == ReaderBlockKind.ListItem)
+        if (block.Kind == ReaderBlockKind.ListItem && !block.ContinuesPrevious)
         {
             return $"• {block.Text}";
         }

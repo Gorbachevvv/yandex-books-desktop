@@ -157,6 +157,18 @@ public sealed class BookItem : ObservableObject
         set => SetProperty(ref _readerPageCount, Math.Max(0, value));
     }
 
+    // Where the reader stopped: chapter, block and character offset. Unlike a page
+    // number this doesn't depend on font or window size.
+    public int ReaderChapterIndex { get; set; }
+
+    public int ReaderBlockIndex { get; set; }
+
+    public int ReaderCharOffset { get; set; }
+
+    // Progress value the saved position was taken at; if ProgressPercent moved since
+    // (e.g. the server was further along), the position is recomputed from progress.
+    public double ReaderPositionProgress { get; set; } = -1;
+
     public string State
     {
         get => _state;
@@ -302,6 +314,10 @@ public sealed class BookItem : ObservableObject
             LocalTextPath = LocalTextPath,
             ReaderPageIndex = ReaderPageIndex,
             ReaderPageCount = ReaderPageCount,
+            ReaderChapterIndex = ReaderChapterIndex,
+            ReaderBlockIndex = ReaderBlockIndex,
+            ReaderCharOffset = ReaderCharOffset,
+            ReaderPositionProgress = ReaderPositionProgress,
             State = State,
             LocalUpdatedAt = LocalUpdatedAt,
             RemoteUpdatedAt = RemoteUpdatedAt,

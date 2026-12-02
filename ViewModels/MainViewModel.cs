@@ -27,11 +27,16 @@ public sealed class MainViewModel : ObservableObject
     private ReaderDocument? _readerDocument;
     private IReadOnlyList<ReaderBlock> _readerPageBlocks = [];
     private IReadOnlyList<ReaderBlock> _readerNextPageBlocks = [];
-    private List<ReaderPageContent> _readerPages = [];
+    private ReaderPaginator? _paginator;
+    private IReaderBlockMeasurer? _readerMeasurer;
+    private readonly Dictionary<int, List<ReaderPage>> _chapterPages = [];
+    private ReaderPosition _readerPosition;
+    private int _readerChapterIndex;
+    private int _readerChapterPageCount = 1;
     private int _readerPageIndex;
     private string _readerCurrentChapterTitle = string.Empty;
-    private double _readerViewportWidth = 820;
-    private double _readerViewportHeight = 620;
+    private double _readerViewportWidth;
+    private double _readerViewportHeight;
     private BookItem? _selectedBook;
     private double _readerFontSize = 21;
     private double _readerProgress;
@@ -142,7 +147,8 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
-    public int ReaderPageCount => Math.Max(1, _readerPages.Count);
+    // Pages are counted within the current chapter: only it is laid out.
+    public int ReaderPageCount => Math.Max(1, _readerChapterPageCount);
 
     public string ReaderPageLabel => $"Страница {Math.Min(ReaderPageIndex + 1, ReaderPageCount)} из {ReaderPageCount}";
 
@@ -164,9 +170,10 @@ public sealed class MainViewModel : ObservableObject
 
     public string ReaderProgressPercentLabel => $"{ReaderProgress:0}%";
 
-    public bool CanGoToPreviousReaderPage => ReaderPageIndex > 0;
+    public bool CanGoToPreviousReaderPage => _readerChapterIndex > 0 || ReaderPageIndex > 0;
 
-    public bool CanGoToNextReaderPage => ReaderPageIndex < ReaderPageCount - 1;
+    public bool CanGoToNextReaderPage => _paginator is not null
+        && (_readerChapterIndex < _paginator.ChapterCount - 1 || ReaderPageIndex < ReaderPageCount - 1);
 
     public double ReaderLineHeight => ReaderFontSize * 1.62;
 
@@ -205,7 +212,7 @@ public sealed class MainViewModel : ObservableObject
             {
                 _snapshot.Settings.ReaderFontSize = _readerFontSize;
                 OnPropertyChanged(nameof(ReaderLineHeight));
-                RebuildReaderPages(preservePosition: true);
+                InvalidateReaderLayout();
                 _ = SaveSnapshotAsync();
             }
         }
@@ -506,59 +513,117 @@ public sealed class MainViewModel : ObservableObject
                 BuildMissingTextMessage(local));
         }
 
-        RebuildReaderPages(preservePosition: true);
+        _paginator = new ReaderPaginator(_readerDocument, IsRenderableReaderBlock);
+        _chapterPages.Clear();
+        _readerPosition = RestoreReaderPosition(local);
+        ShowReaderPosition(persist: false);
 
         await SaveSnapshotAsync(cancellationToken);
     }
 
     public async Task SetReaderProgressAsync(double progress, CancellationToken cancellationToken = default)
     {
-        if (SelectedBook is null || _readerPages.Count == 0)
+        if (SelectedBook is null || _paginator is null)
         {
             return;
         }
 
-        await GoToReaderPageAsync(PageIndexFromProgress(progress), cancellationToken);
+        _readerPosition = _paginator.PositionFromProgress(progress);
+        ShowReaderPosition(persist: true);
+        await SaveSnapshotAsync(cancellationToken);
     }
 
-    public async Task GoToNextReaderPageAsync(CancellationToken cancellationToken = default)
+    public Task GoToNextReaderPageAsync(int step = 1, CancellationToken cancellationToken = default)
     {
-        await GoToReaderPageAsync(ReaderPageIndex + 1, cancellationToken);
+        return MoveReaderPagesAsync(Math.Max(1, step), cancellationToken);
     }
 
-    public async Task GoToPreviousReaderPageAsync(CancellationToken cancellationToken = default)
+    public Task GoToPreviousReaderPageAsync(int step = 1, CancellationToken cancellationToken = default)
     {
-        await GoToReaderPageAsync(ReaderPageIndex - 1, cancellationToken);
+        return MoveReaderPagesAsync(-Math.Max(1, step), cancellationToken);
     }
 
-    public async Task GoToReaderPageAsync(int pageIndex, CancellationToken cancellationToken = default)
+    private async Task MoveReaderPagesAsync(int delta, CancellationToken cancellationToken)
     {
-        if (SelectedBook is null || _readerPages.Count == 0)
+        if (SelectedBook is null || _paginator is null || !CanLayoutReader)
         {
             return;
         }
 
-        SetReaderPage(pageIndex, persist: true);
+        var chapter = _readerChapterIndex;
+        var index = ReaderPageIndex;
+        for (var step = 0; step < Math.Abs(delta); step++)
+        {
+            if (delta > 0)
+            {
+                if (index + 1 < GetChapterPages(chapter).Count)
+                {
+                    index++;
+                }
+                else if (chapter + 1 < _paginator.ChapterCount)
+                {
+                    chapter++;
+                    index = 0;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            else if (index > 0)
+            {
+                index--;
+            }
+            else if (chapter > 0)
+            {
+                chapter--;
+                index = GetChapterPages(chapter).Count - 1;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        if (chapter == _readerChapterIndex && index == ReaderPageIndex)
+        {
+            return;
+        }
+
+        _readerPosition = GetChapterPages(chapter)[index].Start;
+        ShowReaderPage(chapter, index, persist: true);
         // Reading progress stays on this device only — it is deliberately not queued
         // for upload (the server has no writable progress endpoint).
         await SaveSnapshotAsync(cancellationToken);
     }
 
+    public void SetReaderMeasurer(IReaderBlockMeasurer measurer)
+    {
+        _readerMeasurer = measurer;
+    }
+
     public void UpdateReaderViewport(double width, double height)
     {
-        if (width < 320 || height < 320)
+        if (width < 200 || height < 200)
         {
             return;
         }
 
-        if (Math.Abs(width - _readerViewportWidth) < 16 && Math.Abs(height - _readerViewportHeight) < 16)
+        if (Math.Abs(width - _readerViewportWidth) < 1 && Math.Abs(height - _readerViewportHeight) < 1)
         {
             return;
         }
 
         _readerViewportWidth = width;
         _readerViewportHeight = height;
-        RebuildReaderPages(preservePosition: true);
+        InvalidateReaderLayout();
+    }
+
+    // Page breaks depend on font and viewport; the anchor position doesn't.
+    public void InvalidateReaderLayout()
+    {
+        _chapterPages.Clear();
+        ShowReaderPosition(persist: false);
     }
 
     public async Task SyncAsync(bool silent = false, CancellationToken cancellationToken = default)
@@ -643,96 +708,96 @@ public sealed class MainViewModel : ObservableObject
         StatusText = $"Метаданные сохранены. EPUB/text не скачались: {epubException.Message}";
     }
 
-    private void RebuildReaderPages(bool preservePosition)
+    private bool CanLayoutReader => _readerMeasurer is not null && _readerViewportHeight >= 200;
+
+    private List<ReaderPage> GetChapterPages(int chapter)
     {
-        if (_readerDocument is null || _readerDocument.Chapters.Count == 0)
+        if (!_chapterPages.TryGetValue(chapter, out var pages))
         {
-            _readerPages =
-            [
-                new ReaderPageContent(
-                    0,
-                    "Нет текста",
-                    [
-                        new ReaderBlock
-                        {
-                            Kind = ReaderBlockKind.Paragraph,
-                            Text = "Выберите книгу или скачайте текст для чтения."
-                        }
-                    ])
-            ];
-            SetReaderPage(0, persist: false);
-            return;
+            pages = _paginator!.PaginateChapter(chapter, _readerMeasurer!, _readerViewportHeight);
+            _chapterPages[chapter] = pages;
         }
 
-        var progress = preservePosition
-            ? SelectedBook?.ProgressPercent ?? ReaderProgress
-            : ReaderProgress;
-        var savedPageIndex = SelectedBook?.ReaderPageIndex ?? 0;
-        var savedPageCount = SelectedBook?.ReaderPageCount ?? 0;
-
-        _readerPages = PaginateDocument(_readerDocument, EstimatePageCharacterBudget());
-        if (_readerPages.Count == 0)
-        {
-            _readerPages =
-            [
-                new ReaderPageContent(
-                    0,
-                    "Нет текста",
-                    [
-                        new ReaderBlock
-                        {
-                            Kind = ReaderBlockKind.Paragraph,
-                            Text = "Текст не найден."
-                        }
-                    ])
-            ];
-        }
-
-        OnPropertyChanged(nameof(ReaderPageCount));
-
-        var targetIndex = savedPageCount == _readerPages.Count && savedPageIndex >= 0
-            ? savedPageIndex
-            : PageIndexFromProgress(progress);
-        SetReaderPage(targetIndex, persist: false);
+        return pages;
     }
 
-    private void SetReaderPage(int pageIndex, bool persist)
+    private ReaderPosition RestoreReaderPosition(BookItem book)
     {
-        if (_readerPages.Count == 0)
+        if (_paginator is null)
         {
-            ReaderText = string.Empty;
-            ReaderPageBlocks = Array.Empty<ReaderBlock>();
-            ReaderNextPageBlocks = Array.Empty<ReaderBlock>();
-            ReaderCurrentChapterTitle = string.Empty;
-            ReaderPageIndex = 0;
-            ReaderProgress = 0;
-            ReaderTocItems.Clear();
+            return ReaderPosition.Start;
+        }
+
+        // The saved position is trusted only while the book's progress hasn't moved
+        // elsewhere (the server may be further along after a sync).
+        if (book.ReaderPositionProgress >= 0 && Math.Abs(book.ProgressPercent - book.ReaderPositionProgress) < 0.5)
+        {
+            return _paginator.Clamp(new ReaderPosition(book.ReaderChapterIndex, book.ReaderBlockIndex, book.ReaderCharOffset));
+        }
+
+        return _paginator.PositionFromProgress(book.ProgressPercent);
+    }
+
+    private void ShowReaderPosition(bool persist)
+    {
+        if (_paginator is null || _paginator.ChapterCount == 0)
+        {
+            ShowReaderMessage("Выберите книгу или скачайте текст для чтения.");
             return;
         }
 
-        var clamped = Math.Clamp(pageIndex, 0, _readerPages.Count - 1);
-        var page = _readerPages[clamped];
-        ReaderPageIndex = clamped;
+        if (!CanLayoutReader)
+        {
+            return;
+        }
+
+        _readerPosition = _paginator.Clamp(_readerPosition);
+        var pages = GetChapterPages(_readerPosition.Chapter);
+        ShowReaderPage(_readerPosition.Chapter, ReaderPaginator.FindPageContaining(pages, _readerPosition), persist);
+    }
+
+    private void ShowReaderMessage(string message)
+    {
+        _readerChapterIndex = 0;
+        _readerChapterPageCount = 1;
+        ReaderPageIndex = 0;
+        ReaderPageBlocks = [new ReaderBlock { Kind = ReaderBlockKind.Paragraph, Text = message }];
+        ReaderNextPageBlocks = Array.Empty<ReaderBlock>();
+        ReaderText = message;
+        ReaderCurrentChapterTitle = string.Empty;
+        ReaderProgress = 0;
+        ReaderTocItems.Clear();
+        RaiseReaderNavigationChanged();
+    }
+
+    private void ShowReaderPage(int chapter, int pageIndex, bool persist)
+    {
+        var pages = GetChapterPages(chapter);
+        pageIndex = Math.Clamp(pageIndex, 0, pages.Count - 1);
+        var page = pages[pageIndex];
+
+        _readerChapterIndex = chapter;
+        _readerChapterPageCount = pages.Count;
+        ReaderPageIndex = pageIndex;
         ReaderPageBlocks = page.Blocks;
-        ReaderNextPageBlocks = clamped + 1 < _readerPages.Count
-            ? _readerPages[clamped + 1].Blocks
-            : Array.Empty<ReaderBlock>();
+        ReaderNextPageBlocks = GetFollowingPage(chapter, pageIndex)?.Blocks ?? Array.Empty<ReaderBlock>();
         ReaderText = string.Join(
             "\n\n",
             page.Blocks
                 .Where(block => !string.IsNullOrWhiteSpace(block.Text))
                 .Select(block => block.Text.Trim()));
-        ReaderCurrentChapterTitle = page.ChapterTitle;
-        ReaderProgress = ProgressFromPageIndex(clamped);
+        ReaderCurrentChapterTitle = GetChapterTitle(_paginator!.Document.Chapters[chapter], chapter);
+        ReaderProgress = IsLastReaderPage(chapter, pageIndex) ? 100 : _paginator.ProgressOf(page.Start);
 
         if (SelectedBook is not null)
         {
-            SelectedBook.ReaderPageIndex = clamped;
-            SelectedBook.ReaderPageCount = _readerPages.Count;
-
             if (persist)
             {
+                SelectedBook.ReaderChapterIndex = _readerPosition.Chapter;
+                SelectedBook.ReaderBlockIndex = _readerPosition.Block;
+                SelectedBook.ReaderCharOffset = _readerPosition.Offset;
                 SelectedBook.ProgressPercent = ReaderProgress;
+                SelectedBook.ReaderPositionProgress = ReaderProgress;
                 SelectedBook.State = ReaderProgress >= 99.5 ? "finished" : ReaderProgress > 0 ? "reading" : "pending";
             }
 
@@ -740,208 +805,34 @@ public sealed class MainViewModel : ObservableObject
         }
 
         RebuildReaderTocItems();
+        RaiseReaderNavigationChanged();
+    }
+
+    private ReaderPage? GetFollowingPage(int chapter, int pageIndex)
+    {
+        var pages = GetChapterPages(chapter);
+        if (pageIndex + 1 < pages.Count)
+        {
+            return pages[pageIndex + 1];
+        }
+
+        return chapter + 1 < _paginator!.ChapterCount ? GetChapterPages(chapter + 1)[0] : null;
+    }
+
+    private bool IsLastReaderPage(int chapter, int pageIndex)
+    {
+        return _paginator is not null
+            && chapter == _paginator.ChapterCount - 1
+            && pageIndex == GetChapterPages(chapter).Count - 1;
+    }
+
+    private void RaiseReaderNavigationChanged()
+    {
+        OnPropertyChanged(nameof(ReaderPageCount));
         OnPropertyChanged(nameof(ReaderPageLabel));
         OnPropertyChanged(nameof(ReaderProgressDetails));
         OnPropertyChanged(nameof(CanGoToPreviousReaderPage));
         OnPropertyChanged(nameof(CanGoToNextReaderPage));
-    }
-
-    private int PageIndexFromProgress(double progress)
-    {
-        if (_readerPages.Count <= 1)
-        {
-            return 0;
-        }
-
-        if (progress >= 99)
-        {
-            return _readerPages.Count - 1;
-        }
-
-        var normalized = Math.Clamp(progress, 0, 100) / 100d;
-        return Math.Clamp((int)Math.Round(normalized * (_readerPages.Count - 1)), 0, _readerPages.Count - 1);
-    }
-
-    private double ProgressFromPageIndex(int pageIndex)
-    {
-        if (_readerPages.Count <= 1)
-        {
-            return 0;
-        }
-
-        return Math.Clamp((pageIndex / (double)(_readerPages.Count - 1)) * 100d, 0, 100);
-    }
-
-    private int EstimatePageCharacterBudget()
-    {
-        var readableWidth = Math.Clamp(_readerViewportWidth, 360, 1240);
-        var readableHeight = Math.Clamp(_readerViewportHeight, 320, 1800);
-        var charsPerLine = Math.Max(30, (int)(readableWidth / (ReaderFontSize * 0.52)));
-        var linesPerPage = Math.Max(8, (int)(readableHeight / (ReaderLineHeight * 0.88)));
-        return Math.Clamp(charsPerLine * linesPerPage, 900, 9000);
-    }
-
-    private List<ReaderPageContent> PaginateDocument(ReaderDocument document, int pageBudget)
-    {
-        var pages = new List<ReaderPageContent>();
-        for (var chapterIndex = 0; chapterIndex < document.Chapters.Count; chapterIndex++)
-        {
-            var chapter = document.Chapters[chapterIndex];
-            var chapterTitle = GetChapterTitle(chapter, chapterIndex);
-            var currentBlocks = new List<ReaderBlock>();
-            var currentWeight = 0;
-
-            var paginationBlocks = chapter.Blocks
-                .Where(IsRenderableReaderBlock)
-                .SelectMany(block => SplitBlockForPagination(block, pageBudget))
-                .ToList();
-
-            for (var blockIndex = 0; blockIndex < paginationBlocks.Count; blockIndex++)
-            {
-                var block = paginationBlocks[blockIndex];
-                var blockWeight = EstimateBlockWeight(block, pageBudget);
-                var hasAttachedCaption = (block.Kind == ReaderBlockKind.Image
-                    && blockIndex + 1 < paginationBlocks.Count
-                    && paginationBlocks[blockIndex + 1].Kind == ReaderBlockKind.ImageCaption)
-                    || (block.Kind == ReaderBlockKind.CodeCaption
-                        && blockIndex + 1 < paginationBlocks.Count
-                        && paginationBlocks[blockIndex + 1].Kind == ReaderBlockKind.Code);
-                if (hasAttachedCaption)
-                {
-                    blockWeight += EstimateBlockWeight(paginationBlocks[blockIndex + 1], pageBudget);
-                }
-
-                var isCodeContent = block.Kind == ReaderBlockKind.Code
-                    || (block.Kind == ReaderBlockKind.CodeCaption && hasAttachedCaption);
-                var isCodeContinuation = block.Kind == ReaderBlockKind.Code
-                    && blockIndex > 0
-                    && paginationBlocks[blockIndex - 1].Kind == ReaderBlockKind.Code;
-                var effectivePageBudget = isCodeContent ? pageBudget * 0.78 : pageBudget;
-                if (currentBlocks.Count > 0
-                    && (isCodeContinuation || currentWeight + blockWeight > effectivePageBudget))
-                {
-                    pages.Add(new ReaderPageContent(chapterIndex, chapterTitle, currentBlocks));
-                    currentBlocks = [];
-                    currentWeight = 0;
-                }
-
-                currentBlocks.Add(block);
-                if (hasAttachedCaption)
-                {
-                    currentBlocks.Add(paginationBlocks[++blockIndex]);
-                }
-
-                currentWeight += Math.Min(blockWeight, pageBudget);
-            }
-
-            if (currentBlocks.Count > 0)
-            {
-                pages.Add(new ReaderPageContent(chapterIndex, chapterTitle, currentBlocks));
-            }
-        }
-
-        return pages;
-    }
-
-    private IEnumerable<ReaderBlock> SplitBlockForPagination(ReaderBlock block, int pageBudget)
-    {
-        if (block.Kind == ReaderBlockKind.Image)
-        {
-            yield return CloneBlock(block, string.Empty);
-            yield break;
-        }
-
-        if (block.Kind == ReaderBlockKind.Code)
-        {
-            var lines = block.Text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-            var codeFontSize = Math.Max(13, ReaderFontSize - 3);
-            var codeLineHeight = codeFontSize * 1.5;
-            var maxLines = Math.Max(5, (int)((Math.Max(320, _readerViewportHeight) * 0.58 - 54) / codeLineHeight));
-            for (var lineIndex = 0; lineIndex < lines.Length; lineIndex += maxLines)
-            {
-                yield return CloneBlock(
-                    block,
-                    string.Join('\n', lines.Skip(lineIndex).Take(maxLines)));
-            }
-
-            yield break;
-        }
-
-        var text = Regex.Replace(block.Text.Trim(), @"\s+", " ");
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            yield break;
-        }
-
-        var limit = Math.Clamp((int)(pageBudget * 0.82), 520, Math.Max(560, pageBudget - 120));
-        if (block.Kind is ReaderBlockKind.Title or ReaderBlockKind.Subtitle || text.Length <= limit)
-        {
-            yield return CloneBlock(block, text);
-            yield break;
-        }
-
-        while (text.Length > limit)
-        {
-            var cut = FindPageBreak(text, limit);
-            yield return CloneBlock(block, text[..cut].Trim());
-            text = text[cut..].TrimStart();
-        }
-
-        if (!string.IsNullOrWhiteSpace(text))
-        {
-            yield return CloneBlock(block, text);
-        }
-    }
-
-    private static ReaderBlock CloneBlock(ReaderBlock source, string text)
-    {
-        return new ReaderBlock
-        {
-            Kind = source.Kind,
-            Text = text,
-            Centered = source.Centered,
-            ImagePath = source.ImagePath,
-            ImageWidth = source.ImageWidth,
-            ImageHeight = source.ImageHeight,
-            ImageAltText = source.ImageAltText
-        };
-    }
-
-    private int EstimateBlockWeight(ReaderBlock block, int pageBudget)
-    {
-        if (block.Kind == ReaderBlockKind.Image)
-        {
-            var viewportWidth = Math.Max(360, _readerViewportWidth);
-            var viewportHeight = Math.Max(320, _readerViewportHeight);
-            var aspectRatio = block.ImageWidth > 0 && block.ImageHeight > 0
-                ? block.ImageWidth / block.ImageHeight
-                : 1.35;
-            var renderedHeight = Math.Min(viewportWidth / Math.Max(0.1, aspectRatio), viewportHeight * 0.72);
-            var pageFraction = Math.Clamp((renderedHeight / viewportHeight) + 0.08, 0.28, 0.8);
-            return (int)Math.Round(pageBudget * pageFraction);
-        }
-
-        if (block.Kind == ReaderBlockKind.Code)
-        {
-            var lineCount = Math.Max(1, block.Text.Count(ch => ch == '\n') + 1);
-            var codeFontSize = Math.Max(13, ReaderFontSize - 3);
-            var renderedHeight = 54 + lineCount * codeFontSize * 1.5;
-            var pageFraction = Math.Clamp(renderedHeight / Math.Max(320, _readerViewportHeight), 0.2, 0.78);
-            return (int)Math.Round(pageBudget * pageFraction);
-        }
-
-        var textWeight = Math.Max(20, block.Text.Length);
-        return block.Kind switch
-        {
-            ReaderBlockKind.Title => textWeight + 360,
-            ReaderBlockKind.Subtitle => textWeight + 220,
-            ReaderBlockKind.Quote => textWeight + 90,
-            ReaderBlockKind.ListItem => textWeight + 58,
-            ReaderBlockKind.Separator => 260,
-            ReaderBlockKind.ImageCaption => textWeight + 68,
-            ReaderBlockKind.CodeCaption => textWeight + 76,
-            _ => textWeight + 42
-        };
     }
 
     private static bool IsRenderableReaderBlock(ReaderBlock block)
@@ -951,42 +842,17 @@ public sealed class MainViewModel : ObservableObject
             : !string.IsNullOrWhiteSpace(block.Text);
     }
 
-    private static int FindPageBreak(string text, int limit)
-    {
-        limit = Math.Clamp(limit, 1, text.Length);
-        var preferredStart = Math.Max(0, limit - 260);
-        var paragraphBreak = text.LastIndexOf("\n", limit - 1, limit - preferredStart, StringComparison.Ordinal);
-        if (paragraphBreak > preferredStart)
-        {
-            return paragraphBreak + 1;
-        }
-
-        var sentenceWindow = text[..limit];
-        var sentenceBreak = Math.Max(
-            Math.Max(sentenceWindow.LastIndexOf(". ", StringComparison.Ordinal), sentenceWindow.LastIndexOf("! ", StringComparison.Ordinal)),
-            sentenceWindow.LastIndexOf("? ", StringComparison.Ordinal));
-        if (sentenceBreak > preferredStart)
-        {
-            return sentenceBreak + 2;
-        }
-
-        var space = sentenceWindow.LastIndexOf(' ');
-        return space > preferredStart ? space + 1 : limit;
-    }
-
     private void RebuildReaderTocItems()
     {
         ReaderTocItems.Clear();
-        if (_readerDocument is null || _readerPages.Count == 0)
+        if (_paginator is null)
         {
             return;
         }
 
-        var currentChapterIndex = _readerPages[ReaderPageIndex].ChapterIndex;
-        for (var chapterIndex = 0; chapterIndex < _readerDocument.Chapters.Count; chapterIndex++)
+        for (var chapterIndex = 0; chapterIndex < _paginator.ChapterCount; chapterIndex++)
         {
-            var pageIndex = _readerPages.FindIndex(page => page.ChapterIndex == chapterIndex);
-            if (pageIndex < 0)
+            if (_paginator.GetChapterBlocks(chapterIndex).Count == 0)
             {
                 continue;
             }
@@ -994,22 +860,23 @@ public sealed class MainViewModel : ObservableObject
             ReaderTocItems.Add(new ReaderTocItem
             {
                 ChapterIndex = chapterIndex,
-                PageIndex = pageIndex,
-                Title = GetChapterTitle(_readerDocument.Chapters[chapterIndex], chapterIndex),
-                ProgressText = $"{ProgressFromPageIndex(pageIndex):0}%",
-                IsCurrent = currentChapterIndex == chapterIndex
+                Title = GetChapterTitle(_paginator.Document.Chapters[chapterIndex], chapterIndex),
+                ProgressText = $"{_paginator.ProgressOf(new ReaderPosition(chapterIndex, 0, 0)):0}%",
+                IsCurrent = chapterIndex == _readerChapterIndex
             });
         }
     }
 
     public async Task GoToChapterAsync(ReaderTocItem item, CancellationToken cancellationToken = default)
     {
-        if (SelectedBook is null)
+        if (SelectedBook is null || _paginator is null)
         {
             return;
         }
 
-        await GoToReaderPageAsync(item.PageIndex, cancellationToken);
+        _readerPosition = new ReaderPosition(item.ChapterIndex, 0, 0);
+        ShowReaderPosition(persist: true);
+        await SaveSnapshotAsync(cancellationToken);
     }
 
     private static string GetChapterTitle(ReaderChapter chapter, int index)
@@ -1061,8 +928,6 @@ public sealed class MainViewModel : ObservableObject
             ]
         };
     }
-
-    private sealed record ReaderPageContent(int ChapterIndex, string ChapterTitle, List<ReaderBlock> Blocks);
 
     private async Task RunBusyAsync(Func<Task> action, string busyText)
     {

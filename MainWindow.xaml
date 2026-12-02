@@ -320,6 +320,13 @@
                                             Foreground="{Binding ReaderForeground}"
                                             LineHeight="{Binding ReaderLineHeight}"
                                             TextWrapping="WrapWholeWords" />
+                                        <!-- Off-screen twin of the page text used to measure blocks for pagination. -->
+                                        <Canvas Grid.ColumnSpan="3" Opacity="0" IsHitTestVisible="False">
+                                            <RichTextBlock
+                                                x:Name="ReaderMeasureText"
+                                                FontFamily="Georgia"
+                                                TextWrapping="WrapWholeWords" />
+                                        </Canvas>
                                         <RichTextBlock
                                             x:Name="ReaderRightText"
                                             Grid.Column="2"
