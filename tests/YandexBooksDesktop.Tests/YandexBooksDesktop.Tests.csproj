@@ -17,6 +17,7 @@
     <Compile Include="..\..\Services\LocalLibraryStore.cs" Link="App\Services\LocalLibraryStore.cs" />
     <Compile Include="..\..\Services\LibrarySyncService.cs" Link="App\Services\LibrarySyncService.cs" />
     <Compile Include="..\..\Services\YandexBooksApiClient.cs" Link="App\Services\YandexBooksApiClient.cs" />
+    <Compile Include="..\..\Services\ReaderPaginator.cs" Link="App\Services\ReaderPaginator.cs" />
   </ItemGroup>
 
   <ItemGroup>
