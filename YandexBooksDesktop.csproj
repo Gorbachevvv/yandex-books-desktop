@@ -35,6 +35,14 @@
     <Manifest Include="$(ApplicationManifest)" />
   </ItemGroup>
 
+  <!-- Tests and build output live under the project folder; keep them out of the app. -->
+  <ItemGroup>
+    <Compile Remove="tests\**;dist\**" />
+    <None Remove="tests\**;dist\**" />
+    <Content Remove="tests\**;dist\**" />
+    <Page Remove="tests\**;dist\**" />
+  </ItemGroup>
+
   <!--
     Defining the "Msix" ProjectCapability here allows the Single-project MSIX Packaging
     Tools extension to be activated for this project even if the Windows App SDK Nuget
