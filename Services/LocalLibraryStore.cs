@@ -24,10 +24,15 @@ public sealed class LocalLibraryStore
     private readonly string _statePath;
 
     public LocalLibraryStore()
-    {
-        RootPath = Path.Combine(
+        : this(Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "YandexBooksDesktop");
+            "YandexBooksDesktop"))
+    {
+    }
+
+    internal LocalLibraryStore(string rootPath)
+    {
+        RootPath = rootPath;
         BooksPath = Path.Combine(RootPath, "books");
         CoversPath = Path.Combine(RootPath, "covers");
         _statePath = Path.Combine(RootPath, "library-state.json");
@@ -194,7 +199,7 @@ public sealed class LocalLibraryStore
         return path;
     }
 
-    private ReaderDocument ExtractReaderDocumentFromEpub(byte[] epubBytes, BookItem book)
+    internal ReaderDocument ExtractReaderDocumentFromEpub(byte[] epubBytes, BookItem book)
     {
         using var stream = new MemoryStream(epubBytes);
         using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
@@ -828,6 +833,10 @@ public sealed class LocalLibraryStore
         return 0;
     }
 
+    private static readonly Regex InlineTagRegex = new(
+        @"</?(a|abbr|b|bdi|bdo|cite|code|del|dfn|em|font|i|ins|kbd|mark|q|s|samp|small|span|strong|sub|sup|time|u|var)\b[^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private static string HtmlToPlainText(string html)
     {
         if (string.IsNullOrWhiteSpace(html))
@@ -838,6 +847,8 @@ public sealed class LocalLibraryStore
         var text = Regex.Replace(html, @"<\s*(script|style)[^>]*>.*?<\s*/\s*\1\s*>", string.Empty, RegexOptions.IgnoreCase | RegexOptions.Singleline);
         text = Regex.Replace(text, @"</(p|div|section|article|chapter|h[1-6]|li|blockquote|tr|table)>", "\n", RegexOptions.IgnoreCase);
         text = Regex.Replace(text, @"<(br|hr)\s*/?>", "\n", RegexOptions.IgnoreCase);
+        // Inline tags must vanish without a trace: "сло<em>во</em>" is one word.
+        text = InlineTagRegex.Replace(text, string.Empty);
         text = Regex.Replace(text, @"<[^>]+>", " ");
         text = WebUtility.HtmlDecode(text);
         text = Regex.Replace(text, @"[ \t\f\v]+", " ");
