@@ -290,7 +290,7 @@ public sealed partial class YandexBooksApiClient : IDisposable
     private HttpRequestMessage CreateRequest(HttpMethod method, string url, bool includeJsonHeaders = true, bool isGraphQl = false)
     {
         var request = new HttpRequestMessage(method, url);
-        if (!string.IsNullOrWhiteSpace(_token))
+        if (!string.IsNullOrWhiteSpace(_token) && IsTrustedApiHost(request.RequestUri))
         {
             request.Headers.TryAddWithoutValidation("Auth-Token", _token);
         }
@@ -306,6 +306,20 @@ public sealed partial class YandexBooksApiClient : IDisposable
         }
 
         return request;
+    }
+
+    // Cover URLs come from API responses and may point to any CDN; the auth token
+    // must only ever be sent to Bookmate's own API hosts over HTTPS.
+    internal static bool IsTrustedApiHost(Uri? uri)
+    {
+        if (uri is null || !uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps)
+        {
+            return false;
+        }
+
+        var host = uri.IdnHost;
+        return host.Equals("bookmate.yandex.net", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".bookmate.yandex.net", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
@@ -521,15 +535,27 @@ public sealed partial class YandexBooksApiClient : IDisposable
 
         if (property.ValueKind == JsonValueKind.Number && property.TryGetDouble(out var number))
         {
-            return number <= 1 ? number * 100 : number;
+            return NormalizePercent(number);
         }
 
         if (property.ValueKind == JsonValueKind.String && double.TryParse(property.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out number))
         {
-            return number <= 1 ? number * 100 : number;
+            return NormalizePercent(number);
         }
 
         return null;
+    }
+
+    // Progress comes either as a percentage (0..100) or as a fraction (0..1).
+    // Whole numbers are always percentages: the old "<= 1" check turned 1% into 100%.
+    internal static double NormalizePercent(double value)
+    {
+        if (value > 0 && value < 1)
+        {
+            value *= 100;
+        }
+
+        return Math.Clamp(value, 0, 100);
     }
 
     private static bool? GetBool(JsonElement element, string name)

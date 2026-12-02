@@ -22,6 +22,7 @@ public sealed class LocalLibraryStore
     };
 
     private readonly string _statePath;
+    private readonly SemaphoreSlim _saveLock = new(1, 1);
 
     public LocalLibraryStore()
     {
@@ -48,16 +49,76 @@ public sealed class LocalLibraryStore
             return new LibrarySnapshot();
         }
 
-        await using var stream = File.OpenRead(_statePath);
-        var snapshot = await JsonSerializer.DeserializeAsync<LibrarySnapshot>(stream, JsonOptions, cancellationToken);
-        return snapshot ?? new LibrarySnapshot();
+        var snapshot = await TryReadSnapshotAsync(_statePath, cancellationToken);
+        if (snapshot is not null)
+        {
+            return snapshot;
+        }
+
+        // The state file is unreadable (e.g. the app was killed mid-write by an older
+        // version). Keep the broken copy for inspection and fall back to the backup.
+        try
+        {
+            File.Copy(_statePath, _statePath + ".corrupt", overwrite: true);
+        }
+        catch (IOException)
+        {
+        }
+
+        return await TryReadSnapshotAsync(BackupPath, cancellationToken) ?? new LibrarySnapshot();
     }
 
     public async Task SaveAsync(LibrarySnapshot snapshot, CancellationToken cancellationToken = default)
     {
         Directory.CreateDirectory(RootPath);
-        await using var stream = File.Create(_statePath);
-        await JsonSerializer.SerializeAsync(stream, snapshot, JsonOptions, cancellationToken);
+
+        // The sync timer and UI actions can save at the same time.
+        await _saveLock.WaitAsync(cancellationToken);
+        try
+        {
+            // Write to a temp file first and swap it in, so a crash never leaves
+            // a half-written library-state.json behind.
+            var tempPath = _statePath + ".tmp";
+            await using (var stream = File.Create(tempPath))
+            {
+                await JsonSerializer.SerializeAsync(stream, snapshot, JsonOptions, cancellationToken);
+                await stream.FlushAsync(cancellationToken);
+                stream.Flush(flushToDisk: true);
+            }
+
+            if (File.Exists(_statePath))
+            {
+                File.Replace(tempPath, _statePath, BackupPath, ignoreMetadataErrors: true);
+            }
+            else
+            {
+                File.Move(tempPath, _statePath);
+            }
+        }
+        finally
+        {
+            _saveLock.Release();
+        }
+    }
+
+    private string BackupPath => _statePath + ".bak";
+
+    private static async Task<LibrarySnapshot?> TryReadSnapshotAsync(string path, CancellationToken cancellationToken)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            await using var stream = File.OpenRead(path);
+            return await JsonSerializer.DeserializeAsync<LibrarySnapshot>(stream, JsonOptions, cancellationToken);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     public async Task<string?> CacheCoverAsync(BookItem book, YandexBooksApiClient api, CancellationToken cancellationToken = default)
