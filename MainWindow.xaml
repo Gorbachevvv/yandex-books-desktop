@@ -266,12 +266,12 @@
 
                     <Grid x:Name="ReaderPage" Visibility="Collapsed" RowDefinitions="Auto,*" RowSpacing="10">
                         <Border x:Name="ReaderToolbar" Style="{StaticResource CardBorderStyle}" Padding="12,8">
-                            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+                            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8">
                                 <StackPanel Spacing="1">
                                     <TextBlock Text="{Binding ReaderTitle}" FontSize="17" FontWeight="SemiBold" Foreground="{ThemeResource InkBrush}" TextTrimming="CharacterEllipsis" />
                                     <TextBlock Text="{Binding ReaderSubtitle}" FontSize="12" Foreground="{ThemeResource MutedBrush}" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
-                                <Button Click="OpenToc_Click" Grid.Column="1" Style="{StaticResource IconButtonStyle}"                       ToolTipService.ToolTip="Оглавление">
+                                <Button Click="OpenToc_Click" Grid.Column="1" Style="{StaticResource IconButtonStyle}"                       ToolTipService.ToolTip="Оглавление" AutomationProperties.Name="Оглавление">
                                     <FontIcon Glyph="&#xE8FD;" FontSize="15" />
                                 </Button>
                                 <Button Click="PreviousPage_Click" Grid.Column="2" Style="{StaticResource IconButtonStyle}"                            ToolTipService.ToolTip="Предыдущая страница">
@@ -287,14 +287,32 @@
                                 <Button Click="FontUp_Click" Grid.Column="6" Style="{StaticResource IconButtonStyle}"                      ToolTipService.ToolTip="Увеличить шрифт">
                                     <TextBlock Text="A+" FontWeight="SemiBold" />
                                 </Button>
-                                <ToggleSwitch Toggled="ReaderThemeToggle_Toggled" x:Name="ReaderThemeToggle" Grid.Column="7" MinWidth="76" Header="Ночь"                                     />
-                                <Button Click="ImportForSelected_Click" Grid.Column="8" Style="{StaticResource IconButtonStyle}"                                 ToolTipService.ToolTip="Импорт текста">
+                                <Button Grid.Column="7" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Шрифт, интервал и поля" AutomationProperties.Name="Шрифт, интервал и поля">
+                                    <TextBlock Text="Aa" FontWeight="SemiBold" />
+                                    <Button.Flyout>
+                                        <Flyout>
+                                            <StackPanel x:Name="ReaderTypographyPanel" Width="260" Spacing="14">
+                                                <ComboBox Header="Шрифт" HorizontalAlignment="Stretch" ItemsSource="{Binding ReaderFontFamilies}" SelectedItem="{Binding ReaderFontFamily, Mode=TwoWay}" />
+                                                <Slider Header="Межстрочный интервал" Minimum="1.2" Maximum="2.2" StepFrequency="0.05" Value="{Binding ReaderLineSpacing, Mode=TwoWay}" />
+                                                <ComboBox Header="Поля страницы" HorizontalAlignment="Stretch" ItemsSource="{Binding ReaderMarginOptions}" SelectedItem="{Binding ReaderMarginsLabel, Mode=TwoWay}" />
+                                            </StackPanel>
+                                        </Flyout>
+                                    </Button.Flyout>
+                                </Button>
+                                <Button Click="ToggleBookmark_Click" Grid.Column="8" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Закладка на этой странице (Ctrl+D)" AutomationProperties.Name="Закладка на этой странице (Ctrl+D)">
+                                    <FontIcon x:Name="ReaderBookmarkIcon" Glyph="&#xE734;" FontSize="15" />
+                                </Button>
+                                <Button Click="ReadAloud_Click" Grid.Column="9" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Читать вслух" AutomationProperties.Name="Читать вслух">
+                                    <FontIcon x:Name="ReadAloudIcon" Glyph="&#xE767;" FontSize="15" />
+                                </Button>
+                                <ToggleSwitch Toggled="ReaderThemeToggle_Toggled" x:Name="ReaderThemeToggle" Grid.Column="10" MinWidth="76" Header="Ночь"                                     />
+                                <Button Click="ImportForSelected_Click" Grid.Column="11" Style="{StaticResource IconButtonStyle}"                                 ToolTipService.ToolTip="Импорт текста">
                                     <FontIcon Glyph="&#xE8E5;" FontSize="15" />
                                 </Button>
-                                <Button Click="DownloadSelected_Click" Grid.Column="9" Style="{StaticResource IconButtonStyle}"                                ToolTipService.ToolTip="Скачать книгу">
+                                <Button Click="DownloadSelected_Click" Grid.Column="12" Style="{StaticResource IconButtonStyle}"                                ToolTipService.ToolTip="Скачать книгу">
                                     <FontIcon Glyph="&#xE896;" FontSize="15" />
                                 </Button>
-                                <Button Click="ToggleReaderChrome_Click" Grid.Column="10" Style="{StaticResource IconButtonStyle}"                                  ToolTipService.ToolTip="Скрыть или показать панели">
+                                <Button Click="ToggleReaderChrome_Click" Grid.Column="13" Style="{StaticResource IconButtonStyle}"                                  ToolTipService.ToolTip="Скрыть или показать панели">
                                     <FontIcon x:Name="ReaderChromeIcon" Glyph="&#xE740;" FontSize="15" />
                                 </Button>
                             </Grid>
@@ -307,7 +325,7 @@
 
                             <Border SizeChanged="ReaderSurface_SizeChanged" x:Name="ReaderSurface" Grid.Column="1" CornerRadius="8" BorderBrush="{ThemeResource PanelStrokeBrush}" BorderThickness="1" Background="{Binding ReaderBackground}"                                        >
                                 <Grid x:Name="ReaderSpreadGrid" Padding="56,44,56,24" RowDefinitions="*,Auto" RowSpacing="18">
-                                    <Grid x:Name="ReaderPagesGrid">
+                                    <Grid x:Name="ReaderPagesGrid" SizeChanged="ReaderPagesGrid_SizeChanged">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition x:Name="ReaderGutterColumn" Width="72" />
@@ -320,6 +338,13 @@
                                             Foreground="{Binding ReaderForeground}"
                                             LineHeight="{Binding ReaderLineHeight}"
                                             TextWrapping="WrapWholeWords" />
+                                        <!-- Off-screen twin of the page text used to measure blocks for pagination. -->
+                                        <Canvas Grid.ColumnSpan="3" Opacity="0" IsHitTestVisible="False">
+                                            <RichTextBlock
+                                                x:Name="ReaderMeasureText"
+                                                FontFamily="Georgia"
+                                                TextWrapping="WrapWholeWords" />
+                                        </Canvas>
                                         <RichTextBlock
                                             x:Name="ReaderRightText"
                                             Grid.Column="2"
@@ -523,9 +548,52 @@
                         </Button>
                     </Grid>
 
-                    <Grid Grid.Row="1" ColumnDefinitions="Auto,*" ColumnSpacing="24">
-                        <TextBlock Text="Оглавление" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource InkBrush}" />
-                        <TextBlock Grid.Column="1" Text="Блокнот" FontSize="15" Foreground="{ThemeResource MutedBrush}" />
+                    <SelectorBar x:Name="ReaderSideTabs" Grid.Row="1" SelectionChanged="ReaderSideTabs_SelectionChanged">
+                        <SelectorBarItem x:Name="ReaderTocTab" Text="Оглавление" IsSelected="True" />
+                        <SelectorBarItem x:Name="ReaderBookmarksTab" Text="Закладки" />
+                        <SelectorBarItem x:Name="ReaderSearchTab" Text="Поиск" />
+                    </SelectorBar>
+
+                    <Grid x:Name="ReaderBookmarksPanel" Grid.Row="2" Visibility="Collapsed" RowDefinitions="Auto,*" RowSpacing="8">
+                        <TextBlock Text="Закладка ставится кнопкой на панели читалки или Ctrl+D." FontSize="12" Foreground="{ThemeResource MutedBrush}" TextWrapping="Wrap" />
+                        <ListView Grid.Row="1" ItemsSource="{Binding ReaderBookmarks}" IsItemClickEnabled="True" ItemClick="ReaderJumpList_ItemClick" SelectionMode="None">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Border MinHeight="48" Padding="0,8" BorderBrush="{ThemeResource DividerBrush}" BorderThickness="0,0,0,1">
+                                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                                            <StackPanel Spacing="2">
+                                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" MaxLines="3" Foreground="{ThemeResource InkBrush}" />
+                                                <TextBlock Text="{Binding Details}" FontSize="12" Foreground="{ThemeResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{Binding Trailing}" Foreground="{ThemeResource MutedBrush}" VerticalAlignment="Center" />
+                                            <Button Grid.Column="2" Click="RemoveBookmark_Click" Tag="{Binding}" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Удалить закладку">
+                                                <FontIcon Glyph="&#xE74D;" FontSize="14" />
+                                            </Button>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </Grid>
+
+                    <Grid x:Name="ReaderSearchPanel" Grid.Row="2" Visibility="Collapsed" RowDefinitions="Auto,Auto,*" RowSpacing="8">
+                        <TextBox x:Name="ReaderSearchBox" PlaceholderText="Найти в книге" AutomationProperties.Name="Найти в книге" KeyDown="ReaderSearchBox_KeyDown" TextChanged="ReaderSearchBox_TextChanged" />
+                        <TextBlock Grid.Row="1" Text="{Binding ReaderSearchSummary}" FontSize="12" Foreground="{ThemeResource MutedBrush}" />
+                        <ListView Grid.Row="2" ItemsSource="{Binding ReaderSearchResults}" IsItemClickEnabled="True" ItemClick="ReaderJumpList_ItemClick" SelectionMode="None">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Border MinHeight="48" Padding="0,8" BorderBrush="{ThemeResource DividerBrush}" BorderThickness="0,0,0,1">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                            <StackPanel Spacing="2">
+                                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" MaxLines="3" Foreground="{ThemeResource InkBrush}" />
+                                                <TextBlock Text="{Binding Details}" FontSize="12" Foreground="{ThemeResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{Binding Trailing}" Foreground="{ThemeResource MutedBrush}" VerticalAlignment="Center" />
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
                     </Grid>
 
                     <ListView ItemClick="ReaderTocList_ItemClick"

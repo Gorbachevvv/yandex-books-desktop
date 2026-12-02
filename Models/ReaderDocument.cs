@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace YandexBooksDesktop.Models;
 
 public sealed class ReaderDocument
@@ -37,6 +39,10 @@ public sealed class ReaderBlock
     public double ImageWidth { get; set; }
     public double ImageHeight { get; set; }
     public string ImageAltText { get; set; } = string.Empty;
+
+    // Set on the tail of a paragraph that started on the previous page (no first-line indent).
+    [JsonIgnore]
+    public bool ContinuesPrevious { get; set; }
 }
 
 public enum ReaderBlockKind
